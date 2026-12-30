@@ -116,6 +116,26 @@ static bool blkcg_policy_enabled(struct request_queue *q,
 	return pol && test_bit(pol->plid, q->blkcg_pols);
 }
 
+/*
+ * Btrfs selects BLK_CGROUP_PUNT_BIO. Keep its queue and lock private
+ * so the work union, delay accounting and OEM data keep their GKI offsets.
+ * All groups, including the root, are created by blkg_alloc().
+ */
+struct blkg_allocation {
+	struct blkcg_gq blkg;
+#ifdef CONFIG_BLK_CGROUP_PUNT_BIO
+	spinlock_t async_bio_lock;
+	struct bio_list async_bios;
+#endif
+};
+
+#ifdef CONFIG_BLK_CGROUP_PUNT_BIO
+static inline struct blkg_allocation *blkg_alloc_data(struct blkcg_gq *blkg)
+{
+	return container_of(blkg, struct blkg_allocation, blkg);
+}
+#endif
+
 static void blkg_free_workfn(struct work_struct *work)
 {
 	struct blkcg_gq *blkg = container_of(work, struct blkcg_gq,
@@ -171,7 +191,7 @@ static void __blkg_release(struct rcu_head *rcu)
 	struct blkcg_gq *blkg = container_of(rcu, struct blkcg_gq, rcu_head);
 
 #ifdef CONFIG_BLK_CGROUP_PUNT_BIO
-	WARN_ON(!bio_list_empty(&blkg->async_bios));
+	WARN_ON(!bio_list_empty(&blkg_alloc_data(blkg)->async_bios));
 #endif
 
 	/* release the blkcg and parent blkg refs this blkg has been holding */
@@ -212,16 +232,17 @@ static void blkg_async_bio_workfn(struct work_struct *work)
 {
 	struct blkcg_gq *blkg = container_of(work, struct blkcg_gq,
 					     async_bio_work);
+	struct blkg_allocation *data = blkg_alloc_data(blkg);
 	struct bio_list bios = BIO_EMPTY_LIST;
 	struct bio *bio;
 	struct blk_plug plug;
 	bool need_plug = false;
 
 	/* as long as there are pending bios, @blkg can't go away */
-	spin_lock(&blkg->async_bio_lock);
-	bio_list_merge(&bios, &blkg->async_bios);
-	bio_list_init(&blkg->async_bios);
-	spin_unlock(&blkg->async_bio_lock);
+	spin_lock(&data->async_bio_lock);
+	bio_list_merge(&bios, &data->async_bios);
+	bio_list_init(&data->async_bios);
+	spin_unlock(&data->async_bio_lock);
 
 	/* start plug only when bio_list contains at least 2 bios */
 	if (bios.head && bios.head->bi_next) {
@@ -245,9 +266,11 @@ void blkcg_punt_bio_submit(struct bio *bio)
 	struct blkcg_gq *blkg = bio->bi_blkg;
 
 	if (blkg->parent) {
-		spin_lock(&blkg->async_bio_lock);
-		bio_list_add(&blkg->async_bios, bio);
-		spin_unlock(&blkg->async_bio_lock);
+		struct blkg_allocation *data = blkg_alloc_data(blkg);
+
+		spin_lock(&data->async_bio_lock);
+		bio_list_add(&data->async_bios, bio);
+		spin_unlock(&data->async_bio_lock);
 		queue_work(blkcg_punt_bio_wq, &blkg->async_bio_work);
 	} else {
 		/* never bounce for the root cgroup */
@@ -310,7 +333,8 @@ static struct blkcg_gq *blkg_alloc(struct blkcg *blkcg, struct gendisk *disk,
 	int i, cpu;
 
 	/* alloc and init base part */
-	blkg = kzalloc_node(sizeof(*blkg), gfp_mask, disk->queue->node);
+	blkg = kzalloc_node(sizeof(struct blkg_allocation), gfp_mask,
+			    disk->queue->node);
 	if (!blkg)
 		return NULL;
 	if (percpu_ref_init(&blkg->refcnt, blkg_release, 0, gfp_mask))
@@ -326,8 +350,8 @@ static struct blkcg_gq *blkg_alloc(struct blkcg *blkcg, struct gendisk *disk,
 	blkg->blkcg = blkcg;
 	blkg->iostat.blkg = blkg;
 #ifdef CONFIG_BLK_CGROUP_PUNT_BIO
-	spin_lock_init(&blkg->async_bio_lock);
-	bio_list_init(&blkg->async_bios);
+	spin_lock_init(&blkg_alloc_data(blkg)->async_bio_lock);
+	bio_list_init(&blkg_alloc_data(blkg)->async_bios);
 	INIT_WORK(&blkg->async_bio_work, blkg_async_bio_workfn);
 #endif
 
