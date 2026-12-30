@@ -290,9 +290,9 @@ nf_hook_entry_head(struct net *net, int pf, unsigned int hooknum,
 #endif
 #ifdef CONFIG_NETFILTER_FAMILY_BRIDGE
 	case NFPROTO_BRIDGE:
-		if (WARN_ON_ONCE(ARRAY_SIZE(net->nf.hooks_bridge) <= hooknum))
+		if (WARN_ON_ONCE(ARRAY_SIZE(net->nf.extra->hooks_bridge) <= hooknum))
 			return NULL;
-		return net->nf.hooks_bridge + hooknum;
+		return net->nf.extra->hooks_bridge + hooknum;
 #endif
 #ifdef CONFIG_NETFILTER_INGRESS
 	case NFPROTO_INET:
@@ -775,13 +775,20 @@ __netfilter_net_init(struct nf_hook_entries __rcu **e, int max)
 
 static int __net_init netfilter_net_init(struct net *net)
 {
+#if defined(CONFIG_NETFILTER_FAMILY_BRIDGE) || IS_ENABLED(CONFIG_IP_VS)
+	/* Keep optional hooks out of the frozen struct netns_nf. */
+	net->nf.extra = kzalloc(sizeof(*net->nf.extra), GFP_KERNEL);
+	if (!net->nf.extra)
+		return -ENOMEM;
+#endif
 	__netfilter_net_init(net->nf.hooks_ipv4, ARRAY_SIZE(net->nf.hooks_ipv4));
 	__netfilter_net_init(net->nf.hooks_ipv6, ARRAY_SIZE(net->nf.hooks_ipv6));
 #ifdef CONFIG_NETFILTER_FAMILY_ARP
 	__netfilter_net_init(net->nf.hooks_arp, ARRAY_SIZE(net->nf.hooks_arp));
 #endif
 #ifdef CONFIG_NETFILTER_FAMILY_BRIDGE
-	__netfilter_net_init(net->nf.hooks_bridge, ARRAY_SIZE(net->nf.hooks_bridge));
+	__netfilter_net_init(net->nf.extra->hooks_bridge,
+			     ARRAY_SIZE(net->nf.extra->hooks_bridge));
 #endif
 #ifdef CONFIG_PROC_FS
 	net->nf.proc_netfilter = proc_net_mkdir(net, "netfilter",
@@ -789,7 +796,9 @@ static int __net_init netfilter_net_init(struct net *net)
 	if (!net->nf.proc_netfilter) {
 		if (!net_eq(net, &init_net))
 			pr_err("cannot create netfilter proc entry");
-
+#if defined(CONFIG_NETFILTER_FAMILY_BRIDGE) || IS_ENABLED(CONFIG_IP_VS)
+		kfree(net->nf.extra);
+#endif
 		return -ENOMEM;
 	}
 #endif
@@ -800,6 +809,9 @@ static int __net_init netfilter_net_init(struct net *net)
 static void __net_exit netfilter_net_exit(struct net *net)
 {
 	remove_proc_entry("netfilter", net->proc_net);
+#if defined(CONFIG_NETFILTER_FAMILY_BRIDGE) || IS_ENABLED(CONFIG_IP_VS)
+	kfree(net->nf.extra);
+#endif
 }
 
 static struct pernet_operations netfilter_net_ops = {

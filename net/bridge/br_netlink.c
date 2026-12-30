@@ -1673,8 +1673,8 @@ static int br_fill_info(struct sk_buff *skb, const struct net_device *brdev)
 		return -EMSGSIZE;
 
 #ifdef CONFIG_BRIDGE_VLAN_FILTERING
-	if (nla_put_be16(skb, IFLA_BR_VLAN_PROTOCOL, br->vlan_proto) ||
-	    nla_put_u16(skb, IFLA_BR_VLAN_DEFAULT_PVID, br->default_pvid) ||
+	if (nla_put_be16(skb, IFLA_BR_VLAN_PROTOCOL, br_priv(br)->vlan_proto) ||
+	    nla_put_u16(skb, IFLA_BR_VLAN_DEFAULT_PVID, br_priv(br)->default_pvid) ||
 	    nla_put_u8(skb, IFLA_BR_VLAN_STATS_ENABLED,
 		       br_opt_get(br, BROPT_VLAN_STATS_ENABLED)) ||
 	    nla_put_u8(skb, IFLA_BR_VLAN_STATS_PER_PORT,
@@ -1881,7 +1881,7 @@ static struct rtnl_af_ops br_af_ops __read_mostly = {
 
 struct rtnl_link_ops br_link_ops __read_mostly = {
 	.kind			= "bridge",
-	.priv_size		= sizeof(struct net_bridge),
+	.priv_size		= sizeof(struct br_dev_priv),
 	.setup			= br_dev_setup,
 	.maxtype		= IFLA_BR_MAX,
 	.policy			= br_policy,

@@ -362,12 +362,12 @@ static struct sctp_af *sctp_sockaddr_af(struct sctp_sock *opt,
 
 static void sctp_auto_asconf_init(struct sctp_sock *sp)
 {
-	struct net *net = sock_net(&sp->inet.sk);
+	struct netns_sctp *sn = sctp_pernet(sock_net(&sp->inet.sk));
 
-	if (net->sctp.default_auto_asconf) {
-		spin_lock_bh(&net->sctp.addr_wq_lock);
-		list_add_tail(&sp->auto_asconf_list, &net->sctp.auto_asconf_splist);
-		spin_unlock_bh(&net->sctp.addr_wq_lock);
+	if (sn->default_auto_asconf) {
+		spin_lock_bh(&sn->addr_wq_lock);
+		list_add_tail(&sp->auto_asconf_list, &sn->auto_asconf_splist);
+		spin_unlock_bh(&sn->addr_wq_lock);
 		sp->do_auto_asconf = 1;
 	}
 }
@@ -1483,6 +1483,7 @@ static int sctp_getsockopt_connectx3(struct sock *sk, int len,
 static void sctp_close(struct sock *sk, long timeout)
 {
 	struct net *net = sock_net(sk);
+	struct netns_sctp *sn = sctp_pernet(net);
 	struct sctp_endpoint *ep;
 	struct sctp_association *asoc;
 	struct list_head *pos, *temp;
@@ -1540,7 +1541,7 @@ static void sctp_close(struct sock *sk, long timeout)
 	 * Also, sctp_destroy_sock() needs to be called with addr_wq_lock
 	 * held and that should be grabbed before socket lock.
 	 */
-	spin_lock_bh(&net->sctp.addr_wq_lock);
+	spin_lock_bh(&sn->addr_wq_lock);
 	bh_lock_sock_nested(sk);
 
 	/* Hold the sock, since sk_common_release() will put sock_put()
@@ -1550,7 +1551,7 @@ static void sctp_close(struct sock *sk, long timeout)
 	sk_common_release(sk);
 
 	bh_unlock_sock(sk);
-	spin_unlock_bh(&net->sctp.addr_wq_lock);
+	spin_unlock_bh(&sn->addr_wq_lock);
 
 	sock_put(sk);
 
@@ -2270,7 +2271,7 @@ static int sctp_setsockopt_autoclose(struct sock *sk, u32 *optval,
 				     unsigned int optlen)
 {
 	struct sctp_sock *sp = sctp_sk(sk);
-	struct net *net = sock_net(sk);
+	struct netns_sctp *sn = sctp_pernet(sock_net(sk));
 
 	/* Applicable to UDP-style socket only */
 	if (sctp_style(sk, TCP))
@@ -2279,8 +2280,8 @@ static int sctp_setsockopt_autoclose(struct sock *sk, u32 *optval,
 		return -EINVAL;
 
 	sp->autoclose = *optval;
-	if (sp->autoclose > net->sctp.max_autoclose)
-		sp->autoclose = net->sctp.max_autoclose;
+	if (sp->autoclose > sn->max_autoclose)
+		sp->autoclose = sn->max_autoclose;
 
 	return 0;
 }
@@ -3844,6 +3845,7 @@ static int sctp_setsockopt_deactivate_key(struct sock *sk,
 static int sctp_setsockopt_auto_asconf(struct sock *sk, int *val,
 					unsigned int optlen)
 {
+	struct netns_sctp *sn = sctp_pernet(sock_net(sk));
 	struct sctp_sock *sp = sctp_sk(sk);
 
 	if (optlen < sizeof(int))
@@ -3853,16 +3855,16 @@ static int sctp_setsockopt_auto_asconf(struct sock *sk, int *val,
 	if ((*val && sp->do_auto_asconf) || (!*val && !sp->do_auto_asconf))
 		return 0;
 
-	spin_lock_bh(&sock_net(sk)->sctp.addr_wq_lock);
+	spin_lock_bh(&sn->addr_wq_lock);
 	if (*val == 0 && sp->do_auto_asconf) {
 		list_del(&sp->auto_asconf_list);
 		sp->do_auto_asconf = 0;
 	} else if (*val && !sp->do_auto_asconf) {
 		list_add_tail(&sp->auto_asconf_list,
-		    &sock_net(sk)->sctp.auto_asconf_splist);
+		    &sn->auto_asconf_splist);
 		sp->do_auto_asconf = 1;
 	}
-	spin_unlock_bh(&sock_net(sk)->sctp.addr_wq_lock);
+	spin_unlock_bh(&sn->addr_wq_lock);
 	return 0;
 }
 
@@ -4240,9 +4242,8 @@ static int sctp_setsockopt_interleaving_supported(struct sock *sk,
 	if (!asoc && p->assoc_id != SCTP_FUTURE_ASSOC && sctp_style(sk, UDP))
 		return -EINVAL;
 
-	if (!sock_net(sk)->sctp.intl_enable || !sp->frag_interleave) {
+	if (!sctp_pernet(sock_net(sk))->intl_enable || !sp->frag_interleave)
 		return -EPERM;
-	}
 
 	sp->ep->intl_enable = !!p->assoc_value;
 	return 0;
@@ -4949,6 +4950,7 @@ out:
 static int sctp_init_sock(struct sock *sk)
 {
 	struct net *net = sock_net(sk);
+	struct netns_sctp *sn = sctp_pernet(net);
 	struct sctp_sock *sp;
 
 	pr_debug("%s: sk:%p\n", __func__, sk);
@@ -4979,9 +4981,9 @@ static int sctp_init_sock(struct sock *sk)
 	sp->default_timetolive = 0;
 
 	sp->default_rcv_context = 0;
-	sp->max_burst = net->sctp.max_burst;
+	sp->max_burst = sn->max_burst;
 
-	sp->sctp_hmac_alg = net->sctp.sctp_hmac_alg;
+	sp->sctp_hmac_alg = sn->sctp_hmac_alg;
 
 	/* Initialize default setup parameters. These parameters
 	 * can be modified with the SCTP_INITMSG socket option or
@@ -4989,24 +4991,24 @@ static int sctp_init_sock(struct sock *sk)
 	 */
 	sp->initmsg.sinit_num_ostreams   = sctp_max_outstreams;
 	sp->initmsg.sinit_max_instreams  = sctp_max_instreams;
-	sp->initmsg.sinit_max_attempts   = net->sctp.max_retrans_init;
-	sp->initmsg.sinit_max_init_timeo = net->sctp.rto_max;
+	sp->initmsg.sinit_max_attempts   = sn->max_retrans_init;
+	sp->initmsg.sinit_max_init_timeo = sn->rto_max;
 
 	/* Initialize default RTO related parameters.  These parameters can
 	 * be modified for with the SCTP_RTOINFO socket option.
 	 */
-	sp->rtoinfo.srto_initial = net->sctp.rto_initial;
-	sp->rtoinfo.srto_max     = net->sctp.rto_max;
-	sp->rtoinfo.srto_min     = net->sctp.rto_min;
+	sp->rtoinfo.srto_initial = sn->rto_initial;
+	sp->rtoinfo.srto_max     = sn->rto_max;
+	sp->rtoinfo.srto_min     = sn->rto_min;
 
 	/* Initialize default association related parameters. These parameters
 	 * can be modified with the SCTP_ASSOCINFO socket option.
 	 */
-	sp->assocparams.sasoc_asocmaxrxt = net->sctp.max_retrans_association;
+	sp->assocparams.sasoc_asocmaxrxt = sn->max_retrans_association;
 	sp->assocparams.sasoc_number_peer_destinations = 0;
 	sp->assocparams.sasoc_peer_rwnd = 0;
 	sp->assocparams.sasoc_local_rwnd = 0;
-	sp->assocparams.sasoc_cookie_life = net->sctp.valid_cookie_life;
+	sp->assocparams.sasoc_cookie_life = sn->valid_cookie_life;
 
 	/* Initialize default event subscriptions. By default, all the
 	 * options are off.
@@ -5016,15 +5018,15 @@ static int sctp_init_sock(struct sock *sk)
 	/* Default Peer Address Parameters.  These defaults can
 	 * be modified via SCTP_PEER_ADDR_PARAMS
 	 */
-	sp->hbinterval  = net->sctp.hb_interval;
-	sp->udp_port    = htons(net->sctp.udp_port);
-	sp->encap_port  = htons(net->sctp.encap_port);
-	sp->pathmaxrxt  = net->sctp.max_retrans_path;
-	sp->pf_retrans  = net->sctp.pf_retrans;
-	sp->ps_retrans  = net->sctp.ps_retrans;
-	sp->pf_expose   = net->sctp.pf_expose;
+	sp->hbinterval  = sn->hb_interval;
+	sp->udp_port    = htons(sn->udp_port);
+	sp->encap_port  = htons(sn->encap_port);
+	sp->pathmaxrxt  = sn->max_retrans_path;
+	sp->pf_retrans  = sn->pf_retrans;
+	sp->ps_retrans  = sn->ps_retrans;
+	sp->pf_expose   = sn->pf_expose;
 	sp->pathmtu     = 0; /* allow default discovery */
-	sp->sackdelay   = net->sctp.sack_timeout;
+	sp->sackdelay   = sn->sack_timeout;
 	sp->sackfreq	= 2;
 	sp->param_flags = SPP_HB_ENABLE |
 			  SPP_PMTUD_ENABLE |
@@ -5063,7 +5065,7 @@ static int sctp_init_sock(struct sock *sk)
 	atomic_set(&sp->pd_mode, 0);
 	skb_queue_head_init(&sp->pd_lobby);
 	sp->frag_interleave = 0;
-	sp->probe_interval = net->sctp.probe_interval;
+	sp->probe_interval = sn->probe_interval;
 
 	/* Create a per socket endpoint structure.  Even if we
 	 * change the data structure relationships, this may still
@@ -5086,7 +5088,7 @@ static int sctp_init_sock(struct sock *sk)
 }
 
 /* Cleanup any SCTP per socket resources. Must be called with
- * sock_net(sk)->sctp.addr_wq_lock held if sp->do_auto_asconf is true
+ * sctp_pernet(sock_net(sk))->addr_wq_lock held if sp->do_auto_asconf is true
  */
 static void sctp_destroy_sock(struct sock *sk)
 {
@@ -6195,10 +6197,10 @@ static int sctp_copy_laddrs(struct sock *sk, __u16 port, void *to,
 	union sctp_addr temp;
 	int cnt = 0;
 	int addrlen;
-	struct net *net = sock_net(sk);
+	struct netns_sctp *sn = sctp_pernet(sock_net(sk));
 
 	rcu_read_lock();
-	list_for_each_entry_rcu(addr, &net->sctp.local_addr_list, list) {
+	list_for_each_entry_rcu(addr, &sn->local_addr_list, list) {
 		if (!addr->valid)
 			continue;
 
@@ -9574,7 +9576,7 @@ static int sctp_sock_migrate(struct sock *oldsk, struct sock *newsk,
 		return err;
 
 	/* New ep's auth_hmacs should be set if old ep's is set, in case
-	 * that net->sctp.auth_enable has been changed to 0 by users and
+	 * that sctp_pernet(net)->auth_enable has been changed to 0 by users and
 	 * new ep's auth_hmacs couldn't be set in sctp_endpoint_init().
 	 */
 	if (oldsp->ep->auth_hmacs) {

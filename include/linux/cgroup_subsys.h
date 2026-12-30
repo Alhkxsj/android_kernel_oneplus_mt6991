@@ -29,7 +29,7 @@ SUBSYS(io)
 SUBSYS(memory)
 #endif
 
-#if IS_ENABLED(CONFIG_CGROUP_DEVICE)
+#if IS_ENABLED(CONFIG_CGROUP_DEVICE) && !defined(CGROUP_PRIVATE_CONTROLLERS)
 SUBSYS(devices)
 #endif
 
@@ -53,7 +53,7 @@ SUBSYS(net_prio)
 SUBSYS(hugetlb)
 #endif
 
-#if IS_ENABLED(CONFIG_CGROUP_PIDS)
+#if IS_ENABLED(CONFIG_CGROUP_PIDS) && !defined(CGROUP_PRIVATE_CONTROLLERS)
 SUBSYS(pids)
 #endif
 
@@ -70,6 +70,16 @@ SUBSYS(misc)
  */
 #if IS_ENABLED(CONFIG_CGROUP_DEBUG)
 SUBSYS(debug)
+#endif
+
+/* Keep the order in sync with the runtime IDs in cgroup-defs.h. */
+#if defined(CGROUP_PRIVATE_CONTROLLERS) && !defined(CGROUP_SUBSYS_KABI)
+#ifdef CONFIG_CGROUP_PIDS
+SUBSYS(pids)
+#endif
+#ifdef CONFIG_CGROUP_DEVICE
+SUBSYS(devices)
+#endif
 #endif
 
 /*

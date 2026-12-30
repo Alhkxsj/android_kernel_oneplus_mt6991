@@ -75,6 +75,20 @@ extern struct file_system_type cgroup_fs_type;
 extern struct cgroup_root cgrp_dfl_root;
 extern struct css_set init_css_set;
 
+#ifdef CGROUP_PRIVATE_CONTROLLERS
+struct cgroup_subsys_state *css_set_private_css(struct css_set *cset, int ssid);
+#endif
+
+static inline struct cgroup_subsys_state *
+css_set_subsys(struct css_set *cset, int ssid)
+{
+#ifdef CGROUP_PRIVATE_CONTROLLERS
+	if (ssid >= CGROUP_SUBSYS_COUNT)
+		return css_set_private_css(cset, ssid);
+#endif
+	return cset->subsys[ssid];
+}
+
 #define SUBSYS(_x) extern struct cgroup_subsys _x ## _cgrp_subsys;
 #include <linux/cgroup_subsys.h>
 #undef SUBSYS
@@ -413,7 +427,7 @@ extern spinlock_t css_set_lock;
  * synchronization rules are the same as task_css_set_check().
  */
 #define task_css_check(task, subsys_id, __c)				\
-	task_css_set_check((task), (__c))->subsys[(subsys_id)]
+	css_set_subsys(task_css_set_check((task), (__c)), (subsys_id))
 
 /**
  * task_css_set - obtain a task's css_set
@@ -481,7 +495,7 @@ task_get_css(struct task_struct *task, int subsys_id)
 static inline bool task_css_is_root(struct task_struct *task, int subsys_id)
 {
 	return task_css_check(task, subsys_id, true) ==
-		init_css_set.subsys[subsys_id];
+		css_set_subsys(&init_css_set, subsys_id);
 }
 
 static inline struct cgroup *task_cgroup(struct task_struct *task,

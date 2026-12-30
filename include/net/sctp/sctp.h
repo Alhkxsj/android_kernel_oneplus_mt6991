@@ -58,6 +58,8 @@
 #include <asm/page.h>
 #include <net/sock.h>
 #include <net/snmp.h>
+#include <net/netns/generic.h>
+#include <net/netns/sctp.h>
 #include <net/sctp/structs.h>
 #include <net/sctp/constants.h>
 
@@ -203,10 +205,18 @@ extern int sysctl_sctp_wmem[3];
  *  Section:  Macros, externs, and inlines
  */
 
+/* The SCTP state belongs to sctp_defaults_ops, outside the GKI struct net. */
+extern unsigned int sctp_net_id;
+
+static inline struct netns_sctp *sctp_pernet(const struct net *net)
+{
+	return net_generic(net, sctp_net_id);
+}
+
 /* SCTP SNMP MIB stats handlers */
-#define SCTP_INC_STATS(net, field)	SNMP_INC_STATS((net)->sctp.sctp_statistics, field)
-#define __SCTP_INC_STATS(net, field)	__SNMP_INC_STATS((net)->sctp.sctp_statistics, field)
-#define SCTP_DEC_STATS(net, field)	SNMP_DEC_STATS((net)->sctp.sctp_statistics, field)
+#define SCTP_INC_STATS(net, field)	SNMP_INC_STATS(sctp_pernet(net)->sctp_statistics, field)
+#define __SCTP_INC_STATS(net, field)	__SNMP_INC_STATS(sctp_pernet(net)->sctp_statistics, field)
+#define SCTP_DEC_STATS(net, field)	SNMP_DEC_STATS(sctp_pernet(net)->sctp_statistics, field)
 
 /* sctp mib definitions */
 enum {

@@ -55,6 +55,21 @@ static void nf_queue_sock_put(struct sock *sk)
 #endif
 }
 
+#if IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
+/* Keep state and the route key at their original offsets. The queue's
+ * existing size-based clone also copies these trailing device references.
+ */
+struct nf_queue_physdevs {
+	struct net_device *in;
+	struct net_device *out;
+};
+
+static struct nf_queue_physdevs *nf_queue_physdevs(struct nf_queue_entry *entry)
+{
+	return (struct nf_queue_physdevs *)((char *)entry + entry->size) - 1;
+}
+#endif
+
 static void nf_queue_entry_release_refs(struct nf_queue_entry *entry)
 {
 	struct nf_hook_state *state = &entry->state;
@@ -66,8 +81,8 @@ static void nf_queue_entry_release_refs(struct nf_queue_entry *entry)
 		nf_queue_sock_put(state->sk);
 
 #if IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
-	dev_put(entry->physin);
-	dev_put(entry->physout);
+	dev_put(nf_queue_physdevs(entry)->in);
+	dev_put(nf_queue_physdevs(entry)->out);
 #endif
 }
 
@@ -84,11 +99,11 @@ static void __nf_queue_entry_init_physdevs(struct nf_queue_entry *entry)
 	const struct sk_buff *skb = entry->skb;
 
 	if (nf_bridge_info_exists(skb)) {
-		entry->physin = nf_bridge_get_physindev(skb, entry->state.net);
-		entry->physout = nf_bridge_get_physoutdev(skb);
+		nf_queue_physdevs(entry)->in = nf_bridge_get_physindev(skb, entry->state.net);
+		nf_queue_physdevs(entry)->out = nf_bridge_get_physoutdev(skb);
 	} else {
-		entry->physin = NULL;
-		entry->physout = NULL;
+		nf_queue_physdevs(entry)->in = NULL;
+		nf_queue_physdevs(entry)->out = NULL;
 	}
 #endif
 }
@@ -105,8 +120,8 @@ bool nf_queue_entry_get_refs(struct nf_queue_entry *entry)
 	dev_hold(state->out);
 
 #if IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
-	dev_hold(entry->physin);
-	dev_hold(entry->physout);
+	dev_hold(nf_queue_physdevs(entry)->in);
+	dev_hold(nf_queue_physdevs(entry)->out);
 #endif
 	return true;
 }
@@ -158,7 +173,7 @@ static int __nf_queue(struct sk_buff *skb, const struct nf_hook_state *state,
 {
 	struct nf_queue_entry *entry = NULL;
 	const struct nf_queue_handler *qh;
-	unsigned int route_key_size;
+	unsigned int route_key_size, size;
 	int status;
 
 	/* QUEUE == DROP if no one is waiting, to be safe. */
@@ -190,7 +205,12 @@ static int __nf_queue(struct sk_buff *skb, const struct nf_hook_state *state,
 		}
 	}
 
-	entry = kmalloc(sizeof(*entry) + route_key_size, GFP_ATOMIC);
+	size = sizeof(*entry) + route_key_size;
+#if IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
+	size = ALIGN(size, __alignof__(struct nf_queue_physdevs)) +
+		sizeof(struct nf_queue_physdevs);
+#endif
+	entry = kmalloc(size, GFP_ATOMIC);
 	if (!entry)
 		return -ENOMEM;
 
@@ -203,7 +223,7 @@ static int __nf_queue(struct sk_buff *skb, const struct nf_hook_state *state,
 		.skb	= skb,
 		.state	= *state,
 		.hook_index = index,
-		.size	= sizeof(*entry) + route_key_size,
+		.size	= size,
 	};
 
 	__nf_queue_entry_init_physdevs(entry);
@@ -279,7 +299,7 @@ static struct nf_hook_entries *nf_hook_entries_head(const struct net *net, u8 pf
 	switch (pf) {
 #ifdef CONFIG_NETFILTER_FAMILY_BRIDGE
 	case NFPROTO_BRIDGE:
-		return rcu_dereference(net->nf.hooks_bridge[hooknum]);
+		return rcu_dereference(net->nf.extra->hooks_bridge[hooknum]);
 #endif
 	case NFPROTO_IPV4:
 		return rcu_dereference(net->nf.hooks_ipv4[hooknum]);

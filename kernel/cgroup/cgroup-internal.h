@@ -9,6 +9,23 @@
 #include <linux/refcount.h>
 #include <linux/fs_parser.h>
 
+/*
+ * Supersedes cgroup_pids_kabi (also checked by older build scripts).
+ * Tail storage is private to the core and follows the cgroup's lifetime.
+ */
+#ifdef CGROUP_PRIVATE_CONTROLLERS
+struct cgroup_extra {
+	struct cgroup_subsys_state __rcu *subsys[CGROUP_PRIVATE_COUNT];
+	struct list_head e_csets[CGROUP_PRIVATE_COUNT];
+};
+#define CGROUP_EXTRA_SIZE sizeof(struct cgroup_extra)
+#else
+#define CGROUP_EXTRA_SIZE 0
+#endif
+
+struct cgroup_subsys_state __rcu **
+cgroup_subsys_slot(struct cgroup *cgrp, int ssid);
+
 #define TRACE_CGROUP_PATH_LEN 1024
 extern spinlock_t trace_cgroup_path_lock;
 extern char trace_cgroup_path[TRACE_CGROUP_PATH_LEN];
@@ -176,10 +193,10 @@ extern struct list_head cgroup_roots;
 /**
  * for_each_subsys - iterate all enabled cgroup subsystems
  * @ss: the iteration cursor
- * @ssid: the index of @ss, CGROUP_SUBSYS_COUNT after reaching the end
+ * @ssid: the index of @ss, CGROUP_SUBSYS_COUNT_ACTIVE after reaching the end
  */
 #define for_each_subsys(ss, ssid)					\
-	for ((ssid) = 0; (ssid) < CGROUP_SUBSYS_COUNT &&		\
+	for ((ssid) = 0; (ssid) < CGROUP_SUBSYS_COUNT_ACTIVE &&		\
 	     (((ss) = cgroup_subsys[ssid]) || true); (ssid)++)
 
 static inline bool cgroup_is_dead(const struct cgroup *cgrp)

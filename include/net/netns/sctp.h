@@ -5,12 +5,14 @@
 #include <linux/timer.h>
 #include <net/snmp.h>
 
+struct net;
 struct sock;
 struct proc_dir_entry;
 struct sctp_mib;
 struct ctl_table_header;
 
 struct netns_sctp {
+	struct net *net;
 	DEFINE_SNMP_STAT(struct sctp_mib, sctp_statistics);
 
 #ifdef CONFIG_PROC_FS

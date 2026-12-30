@@ -2296,7 +2296,7 @@ static int __net_init __ip_vs_init(struct net *net)
 	/* Counters used for creating unique names */
 	ipvs->gen = atomic_read(&ipvs_netns_cnt);
 	atomic_inc(&ipvs_netns_cnt);
-	net->ipvs = ipvs;
+	net->nf.extra->ipvs = ipvs;
 
 	if (ip_vs_estimator_net_init(ipvs) < 0)
 		goto estimator_fail;
@@ -2332,7 +2332,7 @@ protocol_fail:
 control_fail:
 	ip_vs_estimator_net_cleanup(ipvs);
 estimator_fail:
-	net->ipvs = NULL;
+	net->nf.extra->ipvs = NULL;
 	return -ENOMEM;
 }
 
@@ -2350,7 +2350,7 @@ static void __net_exit __ip_vs_cleanup_batch(struct list_head *net_list)
 		ip_vs_control_net_cleanup(ipvs);
 		ip_vs_estimator_net_cleanup(ipvs);
 		IP_VS_DBG(2, "ipvs netns %d released\n", ipvs->gen);
-		net->ipvs = NULL;
+		net->nf.extra->ipvs = NULL;
 	}
 }
 

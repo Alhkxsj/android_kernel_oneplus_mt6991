@@ -966,7 +966,7 @@ struct sk_buff {
 	__u8			ndisc_nodetype:2;
 #endif
 
-#if IS_ENABLED(CONFIG_IP_VS)
+#if IS_ENABLED(CONFIG_IP_VS) && !defined(CONFIG_ANDROID_KABI_RESERVE)
 	__u8			ipvs_property:1;
 #endif
 #if IS_ENABLED(CONFIG_NETFILTER_XT_TARGET_TRACE) || IS_ENABLED(CONFIG_NF_TABLES)
@@ -987,7 +987,7 @@ struct sk_buff {
 	__u8			decrypted:1;
 #endif
 	__u8			slow_gro:1;
-#if IS_ENABLED(CONFIG_IP_SCTP)
+#if IS_ENABLED(CONFIG_IP_SCTP) && !defined(CONFIG_ANDROID_KABI_RESERVE)
 	__u8			csum_not_inet:1;
 #endif
 
@@ -1047,7 +1047,14 @@ struct sk_buff {
 	u64			kcov_handle;
 #endif
 
+	/* Keep the GKI flag bits and tc_index in place. Both flags must
+	 * travel with the headers group in __copy_skb_header().
+	 */
+#if defined(CONFIG_ANDROID_KABI_RESERVE) && (IS_ENABLED(CONFIG_IP_VS) || IS_ENABLED(CONFIG_IP_SCTP))
+	ANDROID_KABI_USE2(1, __u8 ipvs_property:1, __u8 csum_not_inet:1);
+#else
 	ANDROID_KABI_RESERVE(1);
+#endif
 	ANDROID_KABI_RESERVE(2);
 
 	); /* end headers group */
@@ -4656,8 +4663,13 @@ static inline void skb_set_nfct(struct sk_buff *skb, unsigned long nfct)
 }
 
 #ifdef CONFIG_SKB_EXTENSIONS
+/* Preserve XFRM's extension ID, the offset[] bounds and the chunks field. */
+#if defined(CONFIG_ANDROID_KABI_RESERVE) && defined(CONFIG_XFRM) && IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
+#define SKB_EXT_BRIDGE_PRIVATE 1
+#endif
+
 enum skb_ext_id {
-#if IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
+#if IS_ENABLED(CONFIG_BRIDGE_NETFILTER) && !defined(SKB_EXT_BRIDGE_PRIVATE)
 	SKB_EXT_BRIDGE_NF,
 #endif
 #ifdef CONFIG_XFRM
@@ -4672,8 +4684,13 @@ enum skb_ext_id {
 #if IS_ENABLED(CONFIG_MCTP_FLOWS)
 	SKB_EXT_MCTP,
 #endif
-	SKB_EXT_NUM, /* must be last */
+	SKB_EXT_NUM, /* number of offsets in the public header */
 };
+
+#ifdef SKB_EXT_BRIDGE_PRIVATE
+/* A private extension bit after the frozen IDs. */
+#define SKB_EXT_BRIDGE_NF SKB_EXT_NUM
+#endif
 
 /**
  *	struct skb_ext - sk_buff extensions
@@ -4724,9 +4741,18 @@ static inline void skb_ext_copy(struct sk_buff *dst, const struct sk_buff *src)
 	__skb_ext_copy(dst, src);
 }
 
+static inline u8 skb_ext_offset(const struct skb_ext *ext, enum skb_ext_id id)
+{
+#ifdef SKB_EXT_BRIDGE_PRIVATE
+	if (id == SKB_EXT_BRIDGE_NF)
+		return (u8)ext->data[0];
+#endif
+	return ext->offset[id];
+}
+
 static inline bool __skb_ext_exist(const struct skb_ext *ext, enum skb_ext_id i)
 {
-	return !!ext->offset[i];
+	return !!skb_ext_offset(ext, i);
 }
 
 static inline bool skb_ext_exist(const struct sk_buff *skb, enum skb_ext_id id)
@@ -4745,7 +4771,7 @@ static inline void *skb_ext_find(const struct sk_buff *skb, enum skb_ext_id id)
 	if (skb_ext_exist(skb, id)) {
 		struct skb_ext *ext = skb->extensions;
 
-		return (void *)ext + (ext->offset[id] << 3);
+		return (void *)ext + (skb_ext_offset(ext, id) << 3);
 	}
 
 	return NULL;

@@ -10384,7 +10384,7 @@ void __init sched_init(void)
 		ptr += nr_cpu_ids * sizeof(void **);
 
 		root_task_group.shares = ROOT_TASK_GROUP_LOAD;
-		init_cfs_bandwidth(&root_task_group.cfs_bandwidth, NULL);
+		init_root_cfs_bandwidth();
 #endif /* CONFIG_FAIR_GROUP_SCHED */
 #ifdef CONFIG_RT_GROUP_SCHED
 		root_task_group.rt_se = (struct sched_rt_entity **)ptr;
@@ -10408,7 +10408,10 @@ void __init sched_init(void)
 #endif /* CONFIG_RT_GROUP_SCHED */
 
 #ifdef CONFIG_CGROUP_SCHED
-	task_group_cache = KMEM_CACHE(task_group, 0);
+	task_group_cache = kmem_cache_create("task_group",
+					    sizeof(struct task_group_allocation),
+					    __alignof__(struct task_group_allocation),
+					    0, NULL);
 
 	list_add(&root_task_group.list, &task_groups);
 	INIT_LIST_HEAD(&root_task_group.children);
@@ -11365,7 +11368,7 @@ static int tg_set_cfs_bandwidth(struct task_group *tg, u64 period, u64 quota,
 				u64 burst)
 {
 	int i, ret = 0, runtime_enabled, runtime_was_enabled;
-	struct cfs_bandwidth *cfs_b = &tg->cfs_bandwidth;
+	struct cfs_bandwidth_state *cfs_b = tg_cfs_bandwidth(tg);
 
 	if (tg == &root_task_group)
 		return -EINVAL;
@@ -11397,7 +11400,7 @@ static int tg_set_cfs_bandwidth(struct task_group *tg, u64 period, u64 quota,
 		return -EINVAL;
 
 	/*
-	 * Prevent race between setting of cfs_rq->runtime_enabled and
+	 * Prevent race between setting of cfs_rq_bw(cfs_rq)->runtime_enabled and
 	 * unthrottle_offline_cfs_rqs().
 	 */
 	guard(cpus_read_lock)();
@@ -11436,10 +11439,10 @@ static int tg_set_cfs_bandwidth(struct task_group *tg, u64 period, u64 quota,
 		struct rq *rq = cfs_rq->rq;
 
 		guard(rq_lock_irq)(rq);
-		cfs_rq->runtime_enabled = runtime_enabled;
-		cfs_rq->runtime_remaining = 0;
+		cfs_rq_bw(cfs_rq)->runtime_enabled = runtime_enabled;
+		cfs_rq_bw(cfs_rq)->runtime_remaining = 0;
 
-		if (cfs_rq->throttled)
+		if (cfs_rq_bw(cfs_rq)->throttled)
 			unthrottle_cfs_rq(cfs_rq);
 	}
 
@@ -11453,8 +11456,8 @@ static int tg_set_cfs_quota(struct task_group *tg, long cfs_quota_us)
 {
 	u64 quota, period, burst;
 
-	period = ktime_to_ns(tg->cfs_bandwidth.period);
-	burst = tg->cfs_bandwidth.burst;
+	period = ktime_to_ns(tg_cfs_bandwidth(tg)->period);
+	burst = tg_cfs_bandwidth(tg)->burst;
 	if (cfs_quota_us < 0)
 		quota = RUNTIME_INF;
 	else if ((u64)cfs_quota_us <= U64_MAX / NSEC_PER_USEC)
@@ -11469,10 +11472,10 @@ static long tg_get_cfs_quota(struct task_group *tg)
 {
 	u64 quota_us;
 
-	if (tg->cfs_bandwidth.quota == RUNTIME_INF)
+	if (tg_cfs_bandwidth(tg)->quota == RUNTIME_INF)
 		return -1;
 
-	quota_us = tg->cfs_bandwidth.quota;
+	quota_us = tg_cfs_bandwidth(tg)->quota;
 	do_div(quota_us, NSEC_PER_USEC);
 
 	return quota_us;
@@ -11486,8 +11489,8 @@ static int tg_set_cfs_period(struct task_group *tg, long cfs_period_us)
 		return -EINVAL;
 
 	period = (u64)cfs_period_us * NSEC_PER_USEC;
-	quota = tg->cfs_bandwidth.quota;
-	burst = tg->cfs_bandwidth.burst;
+	quota = tg_cfs_bandwidth(tg)->quota;
+	burst = tg_cfs_bandwidth(tg)->burst;
 
 	return tg_set_cfs_bandwidth(tg, period, quota, burst);
 }
@@ -11496,7 +11499,7 @@ static long tg_get_cfs_period(struct task_group *tg)
 {
 	u64 cfs_period_us;
 
-	cfs_period_us = ktime_to_ns(tg->cfs_bandwidth.period);
+	cfs_period_us = ktime_to_ns(tg_cfs_bandwidth(tg)->period);
 	do_div(cfs_period_us, NSEC_PER_USEC);
 
 	return cfs_period_us;
@@ -11510,8 +11513,8 @@ static int tg_set_cfs_burst(struct task_group *tg, long cfs_burst_us)
 		return -EINVAL;
 
 	burst = (u64)cfs_burst_us * NSEC_PER_USEC;
-	period = ktime_to_ns(tg->cfs_bandwidth.period);
-	quota = tg->cfs_bandwidth.quota;
+	period = ktime_to_ns(tg_cfs_bandwidth(tg)->period);
+	quota = tg_cfs_bandwidth(tg)->quota;
 
 	return tg_set_cfs_bandwidth(tg, period, quota, burst);
 }
@@ -11520,7 +11523,7 @@ static long tg_get_cfs_burst(struct task_group *tg)
 {
 	u64 burst_us;
 
-	burst_us = tg->cfs_bandwidth.burst;
+	burst_us = tg_cfs_bandwidth(tg)->burst;
 	do_div(burst_us, NSEC_PER_USEC);
 
 	return burst_us;
@@ -11594,13 +11597,13 @@ static u64 normalize_cfs_quota(struct task_group *tg,
 static int tg_cfs_schedulable_down(struct task_group *tg, void *data)
 {
 	struct cfs_schedulable_data *d = data;
-	struct cfs_bandwidth *cfs_b = &tg->cfs_bandwidth;
+	struct cfs_bandwidth_state *cfs_b = tg_cfs_bandwidth(tg);
 	s64 quota = 0, parent_quota = -1;
 
 	if (!tg->parent) {
 		quota = RUNTIME_INF;
 	} else {
-		struct cfs_bandwidth *parent_b = &tg->parent->cfs_bandwidth;
+		struct cfs_bandwidth_state *parent_b = tg_cfs_bandwidth(tg->parent);
 
 		quota = normalize_cfs_quota(tg, d);
 		parent_quota = parent_b->hierarchical_quota;
@@ -11653,7 +11656,7 @@ static int __cfs_schedulable(struct task_group *tg, u64 period, u64 quota)
 static int cpu_cfs_stat_show(struct seq_file *sf, void *v)
 {
 	struct task_group *tg = css_tg(seq_css(sf));
-	struct cfs_bandwidth *cfs_b = &tg->cfs_bandwidth;
+	struct cfs_bandwidth_state *cfs_b = tg_cfs_bandwidth(tg);
 
 	seq_printf(sf, "nr_periods %d\n", cfs_b->nr_periods);
 	seq_printf(sf, "nr_throttled %d\n", cfs_b->nr_throttled);
@@ -11684,7 +11687,7 @@ static u64 throttled_time_self(struct task_group *tg)
 	u64 total = 0;
 
 	for_each_possible_cpu(i) {
-		total += READ_ONCE(tg->cfs_rq[i]->throttled_clock_self_time);
+		total += READ_ONCE(cfs_rq_bw(tg->cfs_rq[i])->throttled_clock_self_time);
 	}
 
 	return total;
@@ -11827,7 +11830,7 @@ static int cpu_extra_stat_show(struct seq_file *sf,
 #ifdef CONFIG_CFS_BANDWIDTH
 	{
 		struct task_group *tg = css_tg(css);
-		struct cfs_bandwidth *cfs_b = &tg->cfs_bandwidth;
+		struct cfs_bandwidth_state *cfs_b = tg_cfs_bandwidth(tg);
 		u64 throttled_usec, burst_usec;
 
 		throttled_usec = cfs_b->throttled_time;
@@ -11974,7 +11977,7 @@ static ssize_t cpu_max_write(struct kernfs_open_file *of,
 {
 	struct task_group *tg = css_tg(of_css(of));
 	u64 period = tg_get_cfs_period(tg);
-	u64 burst = tg->cfs_bandwidth.burst;
+	u64 burst = tg_cfs_bandwidth(tg)->burst;
 	u64 quota;
 	int ret;
 

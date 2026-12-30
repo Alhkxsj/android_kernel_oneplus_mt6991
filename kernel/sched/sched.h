@@ -342,7 +342,11 @@ struct rt_rq;
 
 extern struct list_head task_groups;
 
-struct cfs_bandwidth {
+/* Keep the CONFIG_CFS_BANDWIDTH=n KMI placeholder empty. */
+struct cfs_bandwidth { };
+
+/* Bandwidth state is kept outside KMI-visible scheduler structures. */
+struct cfs_bandwidth_state {
 #ifdef CONFIG_CFS_BANDWIDTH
 	raw_spinlock_t		lock;
 	ktime_t			period;
@@ -365,6 +369,7 @@ struct cfs_bandwidth {
 	int			nr_burst;
 	u64			throttled_time;
 	u64			burst_time;
+	struct cfs_rq_bandwidth	*rq_state;
 #endif
 };
 
@@ -431,6 +436,19 @@ struct task_group {
 	ANDROID_KABI_RESERVE(4);
 };
 
+/*
+ * Only scheduler-owned dynamic groups use this allocation.  Vendor modules
+ * already use task_group's KABI reserves (including schedtune's pointer), so
+ * bandwidth state must live past the entire public object, not in a reserve.
+ * The static root_task_group has separate bandwidth storage.
+ */
+struct task_group_allocation {
+	struct task_group tg;
+#ifdef CONFIG_CFS_BANDWIDTH
+	struct cfs_bandwidth_state cfs_bandwidth;
+#endif
+};
+
 #ifdef CONFIG_FAIR_GROUP_SCHED
 #define ROOT_TASK_GROUP_LOAD	NICE_0_LOAD
 
@@ -471,10 +489,27 @@ extern void unregister_fair_sched_group(struct task_group *tg);
 extern void init_tg_cfs_entry(struct task_group *tg, struct cfs_rq *cfs_rq,
 			struct sched_entity *se, int cpu,
 			struct sched_entity *parent);
-extern void init_cfs_bandwidth(struct cfs_bandwidth *cfs_b, struct cfs_bandwidth *parent);
+extern void init_cfs_bandwidth(struct cfs_bandwidth_state *cfs_b,
+			       struct cfs_bandwidth_state *parent);
+extern void init_root_cfs_bandwidth(void);
 
-extern void __refill_cfs_bandwidth_runtime(struct cfs_bandwidth *cfs_b);
-extern void start_cfs_bandwidth(struct cfs_bandwidth *cfs_b);
+#ifdef CONFIG_CFS_BANDWIDTH
+extern struct cfs_bandwidth_state root_cfs_bandwidth;
+#endif
+
+static inline struct cfs_bandwidth_state *tg_cfs_bandwidth(struct task_group *tg)
+{
+#ifdef CONFIG_CFS_BANDWIDTH
+	if (tg == &root_task_group)
+		return &root_cfs_bandwidth;
+	return &container_of(tg, struct task_group_allocation, tg)->cfs_bandwidth;
+#else
+	return NULL;
+#endif
+}
+
+extern void __refill_cfs_bandwidth_runtime(struct cfs_bandwidth_state *cfs_b);
+extern void start_cfs_bandwidth(struct cfs_bandwidth_state *cfs_b);
 extern void unthrottle_cfs_rq(struct cfs_rq *cfs_rq);
 extern bool cfs_task_bw_constrained(struct task_struct *p);
 
@@ -519,6 +554,7 @@ static inline int sched_group_set_shares(struct task_group *tg, unsigned long sh
 #else /* CONFIG_CGROUP_SCHED */
 
 struct cfs_bandwidth { };
+struct cfs_bandwidth_state { };
 static inline bool cfs_task_bw_constrained(struct task_struct *p) { return false; }
 
 #endif	/* CONFIG_CGROUP_SCHED */
@@ -654,8 +690,13 @@ struct cfs_rq {
 
 	/* Locally cached copy of our task_group's idle value */
 	int			idle;
+#endif /* CONFIG_FAIR_GROUP_SCHED */
+};
 
 #ifdef CONFIG_CFS_BANDWIDTH
+struct cfs_rq_bandwidth {
+	/* Backpointer for the throttle and asynchronous unthrottle lists. */
+	struct cfs_rq		*cfs_rq;
 	int			runtime_enabled;
 	s64			runtime_remaining;
 
@@ -674,9 +715,8 @@ struct cfs_rq {
 #ifdef CONFIG_SMP
 	struct list_head	throttled_csd_list;
 #endif
-#endif /* CONFIG_CFS_BANDWIDTH */
-#endif /* CONFIG_FAIR_GROUP_SCHED */
 };
+#endif
 
 static inline int rt_bandwidth_enabled(void)
 {
@@ -1202,11 +1242,6 @@ struct rq {
 	/* Scratch cpumask to be temporarily used under rq_lock */
 	cpumask_var_t		scratch_mask;
 
-#if defined(CONFIG_CFS_BANDWIDTH) && defined(CONFIG_SMP)
-	call_single_data_t	cfsb_csd;
-	struct list_head	cfsb_csd_list;
-#endif
-
 #ifdef CONFIG_SMP
 	misfit_reason_t		misfit_reason;
 #endif
@@ -1243,6 +1278,13 @@ static inline int cpu_of(struct rq *rq)
 	return 0;
 #endif
 }
+
+#ifdef CONFIG_CFS_BANDWIDTH
+static inline struct cfs_rq_bandwidth *cfs_rq_bw(struct cfs_rq *cfs_rq)
+{
+	return &tg_cfs_bandwidth(cfs_rq->tg)->rq_state[cpu_of(rq_of(cfs_rq))];
+}
+#endif
 
 #define MDF_PUSH	0x01
 

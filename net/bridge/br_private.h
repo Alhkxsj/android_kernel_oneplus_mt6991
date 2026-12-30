@@ -383,9 +383,6 @@ struct net_bridge_port {
 	struct list_head		list;
 
 	unsigned long			flags;
-#ifdef CONFIG_BRIDGE_VLAN_FILTERING
-	struct net_bridge_vlan_group	__rcu *vlgrp;
-#endif
 	struct net_bridge_port		__rcu *backup_port;
 	u32				backup_nhid;
 
@@ -488,21 +485,9 @@ struct net_bridge {
 	struct hlist_head		frame_type_list;
 	struct net_device		*dev;
 	unsigned long			options;
-	/* These fields are accessed on each packet */
-#ifdef CONFIG_BRIDGE_VLAN_FILTERING
-	__be16				vlan_proto;
-	u16				default_pvid;
-	struct net_bridge_vlan_group	__rcu *vlgrp;
-#endif
 
 	struct rhashtable		fdb_hash_tbl;
 	struct list_head		port_list;
-#if IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
-	union {
-		struct rtable		fake_rtable;
-		struct rt6_info		fake_rt6_info;
-	};
-#endif
 	u16				group_fwd_mask;
 	u16				group_fwd_mask_required;
 
@@ -572,6 +557,36 @@ struct net_bridge {
 	struct hlist_head		mep_list;
 #endif
 };
+
+/*
+ * Keep the base objects at offset zero. Both bridge creation paths and
+ * new_nbp() allocate the wrapper, so optional state shares their lifetime
+ * without shifting fields seen by vendor bridge users.
+ */
+struct br_dev_priv {
+	struct net_bridge		br;
+#ifdef CONFIG_BRIDGE_VLAN_FILTERING
+	__be16				vlan_proto;
+	u16				default_pvid;
+	struct net_bridge_vlan_group	__rcu *vlgrp;
+#endif
+#if IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
+	union {
+		struct rtable		fake_rtable;
+		struct rt6_info		fake_rt6_info;
+	};
+#endif
+};
+
+struct br_port_priv {
+	struct net_bridge_port		port;
+#ifdef CONFIG_BRIDGE_VLAN_FILTERING
+	struct net_bridge_vlan_group	__rcu *vlgrp;
+#endif
+};
+
+#define br_priv(ptr)	container_of_const(ptr, struct br_dev_priv, br)
+#define nbp_priv(ptr)	container_of_const(ptr, struct br_port_priv, port)
 
 struct br_input_skb_cb {
 	struct net_device *brdev;
@@ -1566,25 +1581,25 @@ int br_vlan_fill_forward_path_mode(struct net_bridge *br,
 static inline struct net_bridge_vlan_group *br_vlan_group(
 					const struct net_bridge *br)
 {
-	return rtnl_dereference(br->vlgrp);
+	return rtnl_dereference(br_priv(br)->vlgrp);
 }
 
 static inline struct net_bridge_vlan_group *nbp_vlan_group(
 					const struct net_bridge_port *p)
 {
-	return rtnl_dereference(p->vlgrp);
+	return rtnl_dereference(nbp_priv(p)->vlgrp);
 }
 
 static inline struct net_bridge_vlan_group *br_vlan_group_rcu(
 					const struct net_bridge *br)
 {
-	return rcu_dereference(br->vlgrp);
+	return rcu_dereference(br_priv(br)->vlgrp);
 }
 
 static inline struct net_bridge_vlan_group *nbp_vlan_group_rcu(
 					const struct net_bridge_port *p)
 {
-	return rcu_dereference(p->vlgrp);
+	return rcu_dereference(nbp_priv(p)->vlgrp);
 }
 
 /* Since bridge now depends on 8021Q module, but the time bridge sees the

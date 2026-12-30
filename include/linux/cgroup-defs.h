@@ -39,13 +39,37 @@ struct poll_table_struct;
 #define MAX_CGROUP_ROOT_NAMELEN 64
 #define MAX_CFTYPE_NAME		64
 
+/* The GKI arrays were frozen with both pids and devices disabled. */
+#if defined(CONFIG_ANDROID_KABI_RESERVE) && \
+	(defined(CONFIG_CGROUP_PIDS) || defined(CONFIG_CGROUP_DEVICE))
+#define CGROUP_PRIVATE_CONTROLLERS
+#endif
+
 /* define the enumeration of all cgroup subsystems */
 #define SUBSYS(_x) _x ## _cgrp_id,
+#define CGROUP_SUBSYS_KABI
 enum cgroup_subsys_id {
 #include <linux/cgroup_subsys.h>
 	CGROUP_SUBSYS_COUNT,
 };
+#undef CGROUP_SUBSYS_KABI
 #undef SUBSYS
+
+/* Runtime-only IDs follow all frozen IDs, including net_prio and debug. */
+#ifdef CGROUP_PRIVATE_CONTROLLERS
+enum {
+#ifdef CONFIG_CGROUP_PIDS
+	pids_cgrp_id = CGROUP_SUBSYS_COUNT,
+#endif
+#ifdef CONFIG_CGROUP_DEVICE
+	devices_cgrp_id = CGROUP_SUBSYS_COUNT + IS_ENABLED(CONFIG_CGROUP_PIDS),
+#endif
+	CGROUP_SUBSYS_COUNT_ACTIVE,
+	CGROUP_PRIVATE_COUNT = CGROUP_SUBSYS_COUNT_ACTIVE - CGROUP_SUBSYS_COUNT,
+};
+#else
+#define CGROUP_SUBSYS_COUNT_ACTIVE CGROUP_SUBSYS_COUNT
+#endif
 
 /* bits in struct cgroup_subsys_state flags field */
 enum {

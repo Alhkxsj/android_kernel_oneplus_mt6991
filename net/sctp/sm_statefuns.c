@@ -349,7 +349,7 @@ enum sctp_disposition sctp_sf_do_5_1B_init(struct net *net,
 	/* If the packet is an OOTB packet which is temporarily on the
 	 * control endpoint, respond with an ABORT.
 	 */
-	if (ep == sctp_sk(net->sctp.ctl_sock)->ep) {
+	if (ep == sctp_sk(sctp_pernet(net)->ctl_sock)->ep) {
 		SCTP_INC_STATS(net, SCTP_MIB_OUTOFBLUES);
 		return sctp_sf_tabort_8_4_8(net, ep, asoc, type, arg, commands);
 	}
@@ -648,7 +648,7 @@ static bool sctp_auth_chunk_verify(struct net *net, struct sctp_chunk *chunk,
 	 */
 
 	/* Make sure that we and the peer are AUTH capable */
-	if (!net->sctp.auth_enable || !asoc->peer.auth_capable)
+	if (!sctp_pernet(net)->auth_enable || !asoc->peer.auth_capable)
 		return false;
 
 	/* set-up our fake chunk so that we can process it */
@@ -717,7 +717,7 @@ enum sctp_disposition sctp_sf_do_5_1D_ce(struct net *net,
 	/* If the packet is an OOTB packet which is temporarily on the
 	 * control endpoint, respond with an ABORT.
 	 */
-	if (ep == sctp_sk(net->sctp.ctl_sock)->ep) {
+	if (ep == sctp_sk(sctp_pernet(net)->ctl_sock)->ep) {
 		SCTP_INC_STATS(net, SCTP_MIB_OUTOFBLUES);
 		return sctp_sf_tabort_8_4_8(net, ep, asoc, type, arg, commands);
 	}
@@ -1346,7 +1346,7 @@ static int sctp_sf_send_restart_abort(struct net *net, union sctp_addr *ssa,
 	errhdr->length = htons(len);
 
 	/* Assign to the control socket. */
-	ep = sctp_sk(net->sctp.ctl_sock)->ep;
+	ep = sctp_sk(sctp_pernet(net)->ctl_sock)->ep;
 
 	/* Association is NULL since this may be a restart attack and we
 	 * want to send back the attacker's vtag.
@@ -1816,7 +1816,7 @@ enum sctp_disposition sctp_sf_do_5_2_3_initack(
 	/* Per the above section, we'll discard the chunk if we have an
 	 * endpoint.  If this is an OOTB INIT-ACK, treat it as such.
 	 */
-	if (ep == sctp_sk(net->sctp.ctl_sock)->ep)
+	if (ep == sctp_sk(sctp_pernet(net)->ctl_sock)->ep)
 		return sctp_sf_ootb(net, ep, asoc, type, arg, commands);
 	else
 		return sctp_sf_discard_chunk(net, ep, asoc, type, arg, commands);
@@ -3897,7 +3897,7 @@ enum sctp_disposition sctp_sf_do_asconf(struct net *net,
 	 * described in [I-D.ietf-tsvwg-sctp-auth].
 	 */
 	if (!asoc->peer.asconf_capable ||
-	    (!net->sctp.addip_noauth && !chunk->auth))
+	    (!sctp_pernet(net)->addip_noauth && !chunk->auth))
 		return sctp_sf_pdiscard(net, ep, asoc, type, arg, commands);
 
 	hdr = (struct sctp_addiphdr *)chunk->skb->data;
@@ -4040,7 +4040,7 @@ enum sctp_disposition sctp_sf_do_asconf_ack(struct net *net,
 	 * described in [I-D.ietf-tsvwg-sctp-auth].
 	 */
 	if (!asoc->peer.asconf_capable ||
-	    (!net->sctp.addip_noauth && !asconf_ack->auth))
+	    (!sctp_pernet(net)->addip_noauth && !asconf_ack->auth))
 		return sctp_sf_pdiscard(net, ep, asoc, type, arg, commands);
 
 	addip_hdr = (struct sctp_addiphdr *)asconf_ack->skb->data;
@@ -6432,7 +6432,7 @@ static struct sctp_packet *sctp_ootb_pkt_new(
 	 * the source address.
 	 */
 	sctp_transport_route(transport, (union sctp_addr *)&chunk->dest,
-			     sctp_sk(net->sctp.ctl_sock));
+			     sctp_sk(sctp_pernet(net)->ctl_sock));
 
 	packet = &transport->packet;
 	sctp_packet_init(packet, transport, sport, dport);

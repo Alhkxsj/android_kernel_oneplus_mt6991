@@ -858,7 +858,7 @@ static struct sctp_endpoint *__sctp_rcv_lookup_endpoint(
 			goto hit;
 	}
 
-	ep = sctp_sk(net->sctp.ctl_sock)->ep;
+	ep = sctp_sk(sctp_pernet(net)->ctl_sock)->ep;
 
 hit:
 	sk = ep->base.sk;
@@ -986,7 +986,7 @@ bool sctp_sk_bound_dev_eq(struct net *net, int bound_dev_if, int dif, int sdif)
 	bool l3mdev_accept = true;
 
 #if IS_ENABLED(CONFIG_NET_L3_MASTER_DEV)
-	l3mdev_accept = !!READ_ONCE(net->sctp.l3mdev_accept);
+	l3mdev_accept = !!READ_ONCE(sctp_pernet(net)->l3mdev_accept);
 #endif
 	return inet_bound_dev_eq(l3mdev_accept, bound_dev_if, dif, sdif);
 }
@@ -1267,7 +1267,7 @@ static struct sctp_association *__sctp_rcv_walk_lookup(struct net *net,
 			break;
 
 		case SCTP_CID_ASCONF:
-			if (have_auth || net->sctp.addip_noauth)
+			if (have_auth || sctp_pernet(net)->addip_noauth)
 				asoc = __sctp_rcv_asconf_lookup(
 						net, ch, laddr,
 						sctp_hdr(skb)->source,

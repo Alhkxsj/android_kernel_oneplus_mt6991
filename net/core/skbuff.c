@@ -4795,6 +4795,13 @@ EXPORT_SYMBOL_GPL(skb_segment);
 #define SKB_EXT_ALIGN_VALUE	8
 #define SKB_EXT_CHUNKSIZEOF(x)	(ALIGN((sizeof(x)), SKB_EXT_ALIGN_VALUE) / SKB_EXT_ALIGN_VALUE)
 
+/*
+ * The first private chunk holds the bridge offset. Include it in chunks
+ * so skb_ext_maybe_cow() copies it along with the public header.
+ */
+#define SKB_EXT_HEADER_CHUNKS (SKB_EXT_CHUNKSIZEOF(struct skb_ext) + \
+			       IS_ENABLED(SKB_EXT_BRIDGE_PRIVATE))
+
 static const u8 skb_ext_type_len[] = {
 #if IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
 	[SKB_EXT_BRIDGE_NF] = SKB_EXT_CHUNKSIZEOF(struct nf_bridge_info),
@@ -4815,7 +4822,7 @@ static const u8 skb_ext_type_len[] = {
 
 static __always_inline unsigned int skb_ext_total_length(void)
 {
-	unsigned int l = SKB_EXT_CHUNKSIZEOF(struct skb_ext);
+	unsigned int l = SKB_EXT_HEADER_CHUNKS;
 	int i;
 
 	for (i = 0; i < ARRAY_SIZE(skb_ext_type_len); i++)
@@ -4826,7 +4833,7 @@ static __always_inline unsigned int skb_ext_total_length(void)
 
 static void skb_extensions_init(void)
 {
-	BUILD_BUG_ON(SKB_EXT_NUM >= 8);
+	BUILD_BUG_ON(ARRAY_SIZE(skb_ext_type_len) > 8);
 #if !IS_ENABLED(CONFIG_KCOV_INSTRUMENT_ALL)
 	BUILD_BUG_ON(skb_ext_total_length() > 255);
 #endif
@@ -6627,7 +6634,18 @@ EXPORT_SYMBOL(skb_condense);
 #ifdef CONFIG_SKB_EXTENSIONS
 static void *skb_ext_get_ptr(struct skb_ext *ext, enum skb_ext_id id)
 {
-	return (void *)ext + (ext->offset[id] * SKB_EXT_ALIGN_VALUE);
+	return (void *)ext + (skb_ext_offset(ext, id) * SKB_EXT_ALIGN_VALUE);
+}
+
+static void skb_ext_set_offset(struct skb_ext *ext, enum skb_ext_id id, u8 off)
+{
+#ifdef SKB_EXT_BRIDGE_PRIVATE
+	if (id == SKB_EXT_BRIDGE_NF) {
+		ext->data[0] = off;
+		return;
+	}
+#endif
+	ext->offset[id] = off;
 }
 
 /**
@@ -6645,6 +6663,9 @@ struct skb_ext *__skb_ext_alloc(gfp_t flags)
 
 	if (new) {
 		memset(new->offset, 0, sizeof(new->offset));
+#ifdef SKB_EXT_BRIDGE_PRIVATE
+		new->data[0] = 0;
+#endif
 		refcount_set(&new->refcnt, 1);
 	}
 
@@ -6700,12 +6721,12 @@ static struct skb_ext *skb_ext_maybe_cow(struct skb_ext *old,
 void *__skb_ext_set(struct sk_buff *skb, enum skb_ext_id id,
 		    struct skb_ext *ext)
 {
-	unsigned int newlen, newoff = SKB_EXT_CHUNKSIZEOF(*ext);
+	unsigned int newlen, newoff = SKB_EXT_HEADER_CHUNKS;
 
 	skb_ext_put(skb);
 	newlen = newoff + skb_ext_type_len[id];
 	ext->chunks = newlen;
-	ext->offset[id] = newoff;
+	skb_ext_set_offset(ext, id, newoff);
 	skb->extensions = ext;
 	skb->active_extensions = 1 << id;
 	return skb_ext_get_ptr(ext, id);
@@ -6742,7 +6763,7 @@ void *skb_ext_add(struct sk_buff *skb, enum skb_ext_id id)
 
 		newoff = new->chunks;
 	} else {
-		newoff = SKB_EXT_CHUNKSIZEOF(*new);
+		newoff = SKB_EXT_HEADER_CHUNKS;
 
 		new = __skb_ext_alloc(GFP_ATOMIC);
 		if (!new)
@@ -6751,7 +6772,7 @@ void *skb_ext_add(struct sk_buff *skb, enum skb_ext_id id)
 
 	newlen = newoff + skb_ext_type_len[id];
 	new->chunks = newlen;
-	new->offset[id] = newoff;
+	skb_ext_set_offset(new, id, newoff);
 set_active:
 	skb->slow_gro = 1;
 	skb->extensions = new;

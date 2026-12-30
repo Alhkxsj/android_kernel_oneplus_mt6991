@@ -101,6 +101,7 @@ static void sctp_v4_copy_addrlist(struct list_head *addrlist,
  */
 static void sctp_get_local_addr_list(struct net *net)
 {
+	struct netns_sctp *sn = sctp_pernet(net);
 	struct net_device *dev;
 	struct list_head *pos;
 	struct sctp_af *af;
@@ -109,7 +110,7 @@ static void sctp_get_local_addr_list(struct net *net)
 	for_each_netdev_rcu(net, dev) {
 		list_for_each(pos, &sctp_address_families) {
 			af = list_entry(pos, struct sctp_af, list);
-			af->copy_addrlist(&net->sctp.local_addr_list, dev);
+			af->copy_addrlist(&sn->local_addr_list, dev);
 		}
 	}
 	rcu_read_unlock();
@@ -118,10 +119,11 @@ static void sctp_get_local_addr_list(struct net *net)
 /* Free the existing local addresses.  */
 static void sctp_free_local_addr_list(struct net *net)
 {
+	struct netns_sctp *sn = sctp_pernet(net);
 	struct sctp_sockaddr_entry *addr;
 	struct list_head *pos, *temp;
 
-	list_for_each_safe(pos, temp, &net->sctp.local_addr_list) {
+	list_for_each_safe(pos, temp, &sn->local_addr_list) {
 		addr = list_entry(pos, struct sctp_sockaddr_entry, list);
 		list_del(pos);
 		kfree(addr);
@@ -132,12 +134,13 @@ static void sctp_free_local_addr_list(struct net *net)
 int sctp_copy_local_addr_list(struct net *net, struct sctp_bind_addr *bp,
 			      enum sctp_scope scope, gfp_t gfp, int copy_flags)
 {
+	struct netns_sctp *sn = sctp_pernet(net);
 	struct sctp_sockaddr_entry *addr;
 	union sctp_addr laddr;
 	int error = 0;
 
 	rcu_read_lock();
-	list_for_each_entry_rcu(addr, &net->sctp.local_addr_list, list) {
+	list_for_each_entry_rcu(addr, &sn->local_addr_list, list) {
 		if (!addr->valid)
 			continue;
 		if (!sctp_in_scope(net, &addr->a, scope))
@@ -629,15 +632,15 @@ static void sctp_v4_ecn_capable(struct sock *sk)
 
 static void sctp_addr_wq_timeout_handler(struct timer_list *t)
 {
-	struct net *net = from_timer(net, t, sctp.addr_wq_timer);
+	struct netns_sctp *sn = from_timer(sn, t, addr_wq_timer);
 	struct sctp_sockaddr_entry *addrw, *temp;
 	struct sctp_sock *sp;
 
-	spin_lock_bh(&net->sctp.addr_wq_lock);
+	spin_lock_bh(&sn->addr_wq_lock);
 
-	list_for_each_entry_safe(addrw, temp, &net->sctp.addr_waitq, list) {
-		pr_debug("%s: the first ent in wq:%p is addr:%pISc for cmd:%d at "
-			 "entry:%p\n", __func__, &net->sctp.addr_waitq, &addrw->a.sa,
+	list_for_each_entry_safe(addrw, temp, &sn->addr_waitq, list) {
+		pr_debug("%s: the first ent in wq:%p is addr:%pISc for cmd:%d at entry:%p\n",
+			 __func__, &sn->addr_waitq, &addrw->a.sa,
 			 addrw->state, addrw);
 
 #if IS_ENABLED(CONFIG_IPV6)
@@ -651,7 +654,7 @@ static void sctp_addr_wq_timeout_handler(struct timer_list *t)
 				goto free_next;
 
 			in6 = (struct in6_addr *)&addrw->a.v6.sin6_addr;
-			if (ipv6_chk_addr(net, in6, NULL, 0) == 0 &&
+			if (ipv6_chk_addr(sn->net, in6, NULL, 0) == 0 &&
 			    addrw->state == SCTP_ADDR_NEW) {
 				unsigned long timeo_val;
 
@@ -661,12 +664,12 @@ static void sctp_addr_wq_timeout_handler(struct timer_list *t)
 
 				timeo_val = jiffies;
 				timeo_val += msecs_to_jiffies(SCTP_ADDRESS_TICK_DELAY);
-				mod_timer(&net->sctp.addr_wq_timer, timeo_val);
+				mod_timer(&sn->addr_wq_timer, timeo_val);
 				break;
 			}
 		}
 #endif
-		list_for_each_entry(sp, &net->sctp.auto_asconf_splist, auto_asconf_list) {
+		list_for_each_entry(sp, &sn->auto_asconf_splist, auto_asconf_list) {
 			struct sock *sk;
 
 			sk = sctp_opt2sk(sp);
@@ -684,32 +687,33 @@ free_next:
 		list_del(&addrw->list);
 		kfree(addrw);
 	}
-	spin_unlock_bh(&net->sctp.addr_wq_lock);
+	spin_unlock_bh(&sn->addr_wq_lock);
 }
 
 static void sctp_free_addr_wq(struct net *net)
 {
+	struct netns_sctp *sn = sctp_pernet(net);
 	struct sctp_sockaddr_entry *addrw;
 	struct sctp_sockaddr_entry *temp;
 
-	spin_lock_bh(&net->sctp.addr_wq_lock);
-	del_timer(&net->sctp.addr_wq_timer);
-	list_for_each_entry_safe(addrw, temp, &net->sctp.addr_waitq, list) {
+	timer_shutdown_sync(&sn->addr_wq_timer);
+	spin_lock_bh(&sn->addr_wq_lock);
+	list_for_each_entry_safe(addrw, temp, &sn->addr_waitq, list) {
 		list_del(&addrw->list);
 		kfree(addrw);
 	}
-	spin_unlock_bh(&net->sctp.addr_wq_lock);
+	spin_unlock_bh(&sn->addr_wq_lock);
 }
 
 /* lookup the entry for the same address in the addr_waitq
  * sctp_addr_wq MUST be locked
  */
-static struct sctp_sockaddr_entry *sctp_addr_wq_lookup(struct net *net,
-					struct sctp_sockaddr_entry *addr)
+static struct sctp_sockaddr_entry *sctp_addr_wq_lookup(struct netns_sctp *sn,
+						       struct sctp_sockaddr_entry *addr)
 {
 	struct sctp_sockaddr_entry *addrw;
 
-	list_for_each_entry(addrw, &net->sctp.addr_waitq, list) {
+	list_for_each_entry(addrw, &sn->addr_waitq, list) {
 		if (addrw->a.sa.sa_family != addr->a.sa.sa_family)
 			continue;
 		if (addrw->a.sa.sa_family == AF_INET) {
@@ -727,6 +731,7 @@ static struct sctp_sockaddr_entry *sctp_addr_wq_lookup(struct net *net,
 
 void sctp_addr_wq_mgmt(struct net *net, struct sctp_sockaddr_entry *addr, int cmd)
 {
+	struct netns_sctp *sn = sctp_pernet(net);
 	struct sctp_sockaddr_entry *addrw;
 	unsigned long timeo_val;
 
@@ -736,40 +741,40 @@ void sctp_addr_wq_mgmt(struct net *net, struct sctp_sockaddr_entry *addr, int cm
 	 * new address after a couple of addition and deletion of that address
 	 */
 
-	spin_lock_bh(&net->sctp.addr_wq_lock);
+	spin_lock_bh(&sn->addr_wq_lock);
 	/* Offsets existing events in addr_wq */
-	addrw = sctp_addr_wq_lookup(net, addr);
+	addrw = sctp_addr_wq_lookup(sn, addr);
 	if (addrw) {
 		if (addrw->state != cmd) {
 			pr_debug("%s: offsets existing entry for %d, addr:%pISc "
 				 "in wq:%p\n", __func__, addrw->state, &addrw->a.sa,
-				 &net->sctp.addr_waitq);
+				 &sn->addr_waitq);
 
 			list_del(&addrw->list);
 			kfree(addrw);
 		}
-		spin_unlock_bh(&net->sctp.addr_wq_lock);
+		spin_unlock_bh(&sn->addr_wq_lock);
 		return;
 	}
 
 	/* OK, we have to add the new address to the wait queue */
 	addrw = kmemdup(addr, sizeof(struct sctp_sockaddr_entry), GFP_ATOMIC);
 	if (addrw == NULL) {
-		spin_unlock_bh(&net->sctp.addr_wq_lock);
+		spin_unlock_bh(&sn->addr_wq_lock);
 		return;
 	}
 	addrw->state = cmd;
-	list_add_tail(&addrw->list, &net->sctp.addr_waitq);
+	list_add_tail(&addrw->list, &sn->addr_waitq);
 
 	pr_debug("%s: add new entry for cmd:%d, addr:%pISc in wq:%p\n",
-		 __func__, addrw->state, &addrw->a.sa, &net->sctp.addr_waitq);
+		 __func__, addrw->state, &addrw->a.sa, &sn->addr_waitq);
 
-	if (!timer_pending(&net->sctp.addr_wq_timer)) {
+	if (!timer_pending(&sn->addr_wq_timer)) {
 		timeo_val = jiffies;
 		timeo_val += msecs_to_jiffies(SCTP_ADDRESS_TICK_DELAY);
-		mod_timer(&net->sctp.addr_wq_timer, timeo_val);
+		mod_timer(&sn->addr_wq_timer, timeo_val);
 	}
-	spin_unlock_bh(&net->sctp.addr_wq_lock);
+	spin_unlock_bh(&sn->addr_wq_lock);
 }
 
 /* Event handler for inet address addition/deletion events.
@@ -785,6 +790,7 @@ static int sctp_inetaddr_event(struct notifier_block *this, unsigned long ev,
 	struct sctp_sockaddr_entry *addr = NULL;
 	struct sctp_sockaddr_entry *temp;
 	struct net *net = dev_net(ifa->ifa_dev->dev);
+	struct netns_sctp *sn = sctp_pernet(net);
 	int found = 0;
 
 	switch (ev) {
@@ -794,16 +800,16 @@ static int sctp_inetaddr_event(struct notifier_block *this, unsigned long ev,
 			addr->a.v4.sin_family = AF_INET;
 			addr->a.v4.sin_addr.s_addr = ifa->ifa_local;
 			addr->valid = 1;
-			spin_lock_bh(&net->sctp.local_addr_lock);
-			list_add_tail_rcu(&addr->list, &net->sctp.local_addr_list);
+			spin_lock_bh(&sn->local_addr_lock);
+			list_add_tail_rcu(&addr->list, &sn->local_addr_list);
 			sctp_addr_wq_mgmt(net, addr, SCTP_ADDR_NEW);
-			spin_unlock_bh(&net->sctp.local_addr_lock);
+			spin_unlock_bh(&sn->local_addr_lock);
 		}
 		break;
 	case NETDEV_DOWN:
-		spin_lock_bh(&net->sctp.local_addr_lock);
+		spin_lock_bh(&sn->local_addr_lock);
 		list_for_each_entry_safe(addr, temp,
-					&net->sctp.local_addr_list, list) {
+					&sn->local_addr_list, list) {
 			if (addr->a.sa.sa_family == AF_INET &&
 					addr->a.v4.sin_addr.s_addr ==
 					ifa->ifa_local) {
@@ -814,7 +820,7 @@ static int sctp_inetaddr_event(struct notifier_block *this, unsigned long ev,
 				break;
 			}
 		}
-		spin_unlock_bh(&net->sctp.local_addr_lock);
+		spin_unlock_bh(&sn->local_addr_lock);
 		if (found)
 			kfree_rcu(addr, rcu);
 		break;
@@ -829,18 +835,19 @@ static int sctp_inetaddr_event(struct notifier_block *this, unsigned long ev,
  */
 static int sctp_ctl_sock_init(struct net *net)
 {
+	struct netns_sctp *sn = sctp_pernet(net);
 	int err;
 	sa_family_t family = PF_INET;
 
 	if (sctp_get_pf_specific(PF_INET6))
 		family = PF_INET6;
 
-	err = inet_ctl_sock_create(&net->sctp.ctl_sock, family,
+	err = inet_ctl_sock_create(&sn->ctl_sock, family,
 				   SOCK_SEQPACKET, IPPROTO_SCTP, net);
 
 	/* If IPv6 socket could not be created, try the IPv4 socket */
 	if (err < 0 && family == PF_INET6)
-		err = inet_ctl_sock_create(&net->sctp.ctl_sock, AF_INET,
+		err = inet_ctl_sock_create(&sn->ctl_sock, AF_INET,
 					   SOCK_SEQPACKET, IPPROTO_SCTP,
 					   net);
 
@@ -862,6 +869,7 @@ static int sctp_udp_rcv(struct sock *sk, struct sk_buff *skb)
 
 int sctp_udp_sock_start(struct net *net)
 {
+	struct netns_sctp *sn = sctp_pernet(net);
 	struct udp_tunnel_sock_cfg tuncfg = {NULL};
 	struct udp_port_cfg udp_conf = {0};
 	struct socket *sock;
@@ -869,7 +877,7 @@ int sctp_udp_sock_start(struct net *net)
 
 	udp_conf.family = AF_INET;
 	udp_conf.local_ip.s_addr = htonl(INADDR_ANY);
-	udp_conf.local_udp_port = htons(net->sctp.udp_port);
+	udp_conf.local_udp_port = htons(sn->udp_port);
 	err = udp_sock_create(net, &udp_conf, &sock);
 	if (err) {
 		pr_err("Failed to create the SCTP UDP tunneling v4 sock\n");
@@ -880,21 +888,21 @@ int sctp_udp_sock_start(struct net *net)
 	tuncfg.encap_rcv = sctp_udp_rcv;
 	tuncfg.encap_err_lookup = sctp_udp_v4_err;
 	setup_udp_tunnel_sock(net, sock, &tuncfg);
-	net->sctp.udp4_sock = sock->sk;
+	sn->udp4_sock = sock->sk;
 
 #if IS_ENABLED(CONFIG_IPV6)
 	memset(&udp_conf, 0, sizeof(udp_conf));
 
 	udp_conf.family = AF_INET6;
 	udp_conf.local_ip6 = in6addr_any;
-	udp_conf.local_udp_port = htons(net->sctp.udp_port);
+	udp_conf.local_udp_port = htons(sn->udp_port);
 	udp_conf.use_udp6_rx_checksums = true;
 	udp_conf.ipv6_v6only = true;
 	err = udp_sock_create(net, &udp_conf, &sock);
 	if (err) {
 		pr_err("Failed to create the SCTP UDP tunneling v6 sock\n");
-		udp_tunnel_sock_release(net->sctp.udp4_sock->sk_socket);
-		net->sctp.udp4_sock = NULL;
+		udp_tunnel_sock_release(sn->udp4_sock->sk_socket);
+		sn->udp4_sock = NULL;
 		return err;
 	}
 
@@ -902,7 +910,7 @@ int sctp_udp_sock_start(struct net *net)
 	tuncfg.encap_rcv = sctp_udp_rcv;
 	tuncfg.encap_err_lookup = sctp_udp_v6_err;
 	setup_udp_tunnel_sock(net, sock, &tuncfg);
-	net->sctp.udp6_sock = sock->sk;
+	sn->udp6_sock = sock->sk;
 #endif
 
 	return 0;
@@ -910,13 +918,15 @@ int sctp_udp_sock_start(struct net *net)
 
 void sctp_udp_sock_stop(struct net *net)
 {
-	if (net->sctp.udp4_sock) {
-		udp_tunnel_sock_release(net->sctp.udp4_sock->sk_socket);
-		net->sctp.udp4_sock = NULL;
+	struct netns_sctp *sn = sctp_pernet(net);
+
+	if (sn->udp4_sock) {
+		udp_tunnel_sock_release(sn->udp4_sock->sk_socket);
+		sn->udp4_sock = NULL;
 	}
-	if (net->sctp.udp6_sock) {
-		udp_tunnel_sock_release(net->sctp.udp6_sock->sk_socket);
-		net->sctp.udp6_sock = NULL;
+	if (sn->udp6_sock) {
+		udp_tunnel_sock_release(sn->udp6_sock->sk_socket);
+		sn->udp6_sock = NULL;
 	}
 }
 
@@ -1229,15 +1239,17 @@ int sctp_register_pf(struct sctp_pf *pf, sa_family_t family)
 
 static inline int init_sctp_mibs(struct net *net)
 {
-	net->sctp.sctp_statistics = alloc_percpu(struct sctp_mib);
-	if (!net->sctp.sctp_statistics)
+	struct netns_sctp *sn = sctp_pernet(net);
+
+	sn->sctp_statistics = alloc_percpu(struct sctp_mib);
+	if (!sn->sctp_statistics)
 		return -ENOMEM;
 	return 0;
 }
 
 static inline void cleanup_sctp_mibs(struct net *net)
 {
-	free_percpu(net->sctp.sctp_statistics);
+	free_percpu(sctp_pernet(net)->sctp_statistics);
 }
 
 static void sctp_v4_pf_init(void)
@@ -1292,106 +1304,111 @@ static void sctp_v4_del_protocol(void)
 	unregister_inetaddr_notifier(&sctp_inetaddr_notifier);
 }
 
+unsigned int sctp_net_id __read_mostly;
+
 static int __net_init sctp_defaults_init(struct net *net)
 {
+	struct netns_sctp *sn = sctp_pernet(net);
 	int status;
+
+	sn->net = net;
 
 	/*
 	 * 14. Suggested SCTP Protocol Parameter Values
 	 */
 	/* The following protocol parameters are RECOMMENDED:  */
 	/* RTO.Initial              - 3  seconds */
-	net->sctp.rto_initial			= SCTP_RTO_INITIAL;
+	sn->rto_initial = SCTP_RTO_INITIAL;
 	/* RTO.Min                  - 1  second */
-	net->sctp.rto_min	 		= SCTP_RTO_MIN;
+	sn->rto_min = SCTP_RTO_MIN;
 	/* RTO.Max                 -  60 seconds */
-	net->sctp.rto_max 			= SCTP_RTO_MAX;
+	sn->rto_max = SCTP_RTO_MAX;
 	/* RTO.Alpha                - 1/8 */
-	net->sctp.rto_alpha			= SCTP_RTO_ALPHA;
+	sn->rto_alpha = SCTP_RTO_ALPHA;
 	/* RTO.Beta                 - 1/4 */
-	net->sctp.rto_beta			= SCTP_RTO_BETA;
+	sn->rto_beta = SCTP_RTO_BETA;
 
 	/* Valid.Cookie.Life        - 60  seconds */
-	net->sctp.valid_cookie_life		= SCTP_DEFAULT_COOKIE_LIFE;
+	sn->valid_cookie_life = SCTP_DEFAULT_COOKIE_LIFE;
 
 	/* Whether Cookie Preservative is enabled(1) or not(0) */
-	net->sctp.cookie_preserve_enable 	= 1;
+	sn->cookie_preserve_enable = 1;
 
 	/* Default sctp sockets to use md5 as their hmac alg */
 #if defined (CONFIG_SCTP_DEFAULT_COOKIE_HMAC_MD5)
-	net->sctp.sctp_hmac_alg			= "md5";
+	sn->sctp_hmac_alg = "md5";
 #elif defined (CONFIG_SCTP_DEFAULT_COOKIE_HMAC_SHA1)
-	net->sctp.sctp_hmac_alg			= "sha1";
+	sn->sctp_hmac_alg = "sha1";
 #else
-	net->sctp.sctp_hmac_alg			= NULL;
+	sn->sctp_hmac_alg = NULL;
 #endif
 
 	/* Max.Burst		    - 4 */
-	net->sctp.max_burst			= SCTP_DEFAULT_MAX_BURST;
+	sn->max_burst = SCTP_DEFAULT_MAX_BURST;
 
 	/* Disable of Primary Path Switchover by default */
-	net->sctp.ps_retrans = SCTP_PS_RETRANS_MAX;
+	sn->ps_retrans = SCTP_PS_RETRANS_MAX;
 
 	/* Enable pf state by default */
-	net->sctp.pf_enable = 1;
+	sn->pf_enable = 1;
 
 	/* Ignore pf exposure feature by default */
-	net->sctp.pf_expose = SCTP_PF_EXPOSE_UNSET;
+	sn->pf_expose = SCTP_PF_EXPOSE_UNSET;
 
 	/* Association.Max.Retrans  - 10 attempts
 	 * Path.Max.Retrans         - 5  attempts (per destination address)
 	 * Max.Init.Retransmits     - 8  attempts
 	 */
-	net->sctp.max_retrans_association	= 10;
-	net->sctp.max_retrans_path		= 5;
-	net->sctp.max_retrans_init		= 8;
+	sn->max_retrans_association = 10;
+	sn->max_retrans_path = 5;
+	sn->max_retrans_init = 8;
 
 	/* Sendbuffer growth	    - do per-socket accounting */
-	net->sctp.sndbuf_policy			= 0;
+	sn->sndbuf_policy = 0;
 
 	/* Rcvbuffer growth	    - do per-socket accounting */
-	net->sctp.rcvbuf_policy			= 0;
+	sn->rcvbuf_policy = 0;
 
 	/* HB.interval              - 30 seconds */
-	net->sctp.hb_interval			= SCTP_DEFAULT_TIMEOUT_HEARTBEAT;
+	sn->hb_interval = SCTP_DEFAULT_TIMEOUT_HEARTBEAT;
 
 	/* delayed SACK timeout */
-	net->sctp.sack_timeout			= SCTP_DEFAULT_TIMEOUT_SACK;
+	sn->sack_timeout = SCTP_DEFAULT_TIMEOUT_SACK;
 
 	/* Disable ADDIP by default. */
-	net->sctp.addip_enable = 0;
-	net->sctp.addip_noauth = 0;
-	net->sctp.default_auto_asconf = 0;
+	sn->addip_enable = 0;
+	sn->addip_noauth = 0;
+	sn->default_auto_asconf = 0;
 
 	/* Enable PR-SCTP by default. */
-	net->sctp.prsctp_enable = 1;
+	sn->prsctp_enable = 1;
 
 	/* Disable RECONF by default. */
-	net->sctp.reconf_enable = 0;
+	sn->reconf_enable = 0;
 
 	/* Disable AUTH by default. */
-	net->sctp.auth_enable = 0;
+	sn->auth_enable = 0;
 
 	/* Enable ECN by default. */
-	net->sctp.ecn_enable = 1;
+	sn->ecn_enable = 1;
 
 	/* Set UDP tunneling listening port to 0 by default */
-	net->sctp.udp_port = 0;
+	sn->udp_port = 0;
 
 	/* Set remote encap port to 0 by default */
-	net->sctp.encap_port = 0;
+	sn->encap_port = 0;
 
 	/* Set SCOPE policy to enabled */
-	net->sctp.scope_policy = SCTP_SCOPE_POLICY_ENABLE;
+	sn->scope_policy = SCTP_SCOPE_POLICY_ENABLE;
 
 	/* Set the default rwnd update threshold */
-	net->sctp.rwnd_upd_shift = SCTP_DEFAULT_RWND_SHIFT;
+	sn->rwnd_upd_shift = SCTP_DEFAULT_RWND_SHIFT;
 
 	/* Initialize maximum autoclose timeout. */
-	net->sctp.max_autoclose		= INT_MAX / HZ;
+	sn->max_autoclose = INT_MAX / HZ;
 
 #ifdef CONFIG_NET_L3_MASTER_DEV
-	net->sctp.l3mdev_accept = 1;
+	sn->l3mdev_accept = 1;
 #endif
 
 	status = sctp_sysctl_net_register(net);
@@ -1413,16 +1430,16 @@ static int __net_init sctp_defaults_init(struct net *net)
 	sctp_dbg_objcnt_init(net);
 
 	/* Initialize the local address list. */
-	INIT_LIST_HEAD(&net->sctp.local_addr_list);
-	spin_lock_init(&net->sctp.local_addr_lock);
+	INIT_LIST_HEAD(&sn->local_addr_list);
+	spin_lock_init(&sn->local_addr_lock);
 	sctp_get_local_addr_list(net);
 
 	/* Initialize the address event list */
-	INIT_LIST_HEAD(&net->sctp.addr_waitq);
-	INIT_LIST_HEAD(&net->sctp.auto_asconf_splist);
-	spin_lock_init(&net->sctp.addr_wq_lock);
-	net->sctp.addr_wq_timer.expires = 0;
-	timer_setup(&net->sctp.addr_wq_timer, sctp_addr_wq_timeout_handler, 0);
+	INIT_LIST_HEAD(&sn->addr_waitq);
+	INIT_LIST_HEAD(&sn->auto_asconf_splist);
+	spin_lock_init(&sn->addr_wq_lock);
+	sn->addr_wq_timer.expires = 0;
+	timer_setup(&sn->addr_wq_timer, sctp_addr_wq_timeout_handler, 0);
 
 	return 0;
 
@@ -1444,13 +1461,15 @@ static void __net_exit sctp_defaults_exit(struct net *net)
 
 #ifdef CONFIG_PROC_FS
 	remove_proc_subtree("sctp", net->proc_net);
-	net->sctp.proc_net_sctp = NULL;
+	sctp_pernet(net)->proc_net_sctp = NULL;
 #endif
 	cleanup_sctp_mibs(net);
 	sctp_sysctl_net_unregister(net);
 }
 
 static struct pernet_operations sctp_defaults_ops = {
+	.id = &sctp_net_id,
+	.size = sizeof(struct netns_sctp),
 	.init = sctp_defaults_init,
 	.exit = sctp_defaults_exit,
 };
@@ -1469,8 +1488,9 @@ static int __net_init sctp_ctrlsock_init(struct net *net)
 
 static void __net_exit sctp_ctrlsock_exit(struct net *net)
 {
-	/* Free the control endpoint.  */
-	inet_ctl_sock_destroy(net->sctp.ctl_sock);
+	/* Stop UDP callbacks before destroying the control socket. */
+	sctp_udp_sock_stop(net);
+	inet_ctl_sock_destroy(sctp_pernet(net)->ctl_sock);
 }
 
 static struct pernet_operations sctp_ctrlsock_ops = {

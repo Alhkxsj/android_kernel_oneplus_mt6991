@@ -7,7 +7,20 @@
 
 struct proc_dir_entry;
 struct nf_logger;
+struct netns_ipvs;
 struct nf_queue_handler;
+
+/* Neither bridge hooks nor IPVS were present when the GKI layout froze. */
+#if defined(CONFIG_NETFILTER_FAMILY_BRIDGE) || IS_ENABLED(CONFIG_IP_VS)
+struct netns_nf_extra {
+#ifdef CONFIG_NETFILTER_FAMILY_BRIDGE
+	struct nf_hook_entries __rcu *hooks_bridge[NF_INET_NUMHOOKS];
+#endif
+#if IS_ENABLED(CONFIG_IP_VS)
+	struct netns_ipvs *ipvs;
+#endif
+};
+#endif
 
 struct netns_nf {
 #if defined CONFIG_PROC_FS
@@ -25,9 +38,6 @@ struct netns_nf {
 #ifdef CONFIG_NETFILTER_FAMILY_ARP
 	struct nf_hook_entries __rcu *hooks_arp[NF_ARP_NUMHOOKS];
 #endif
-#ifdef CONFIG_NETFILTER_FAMILY_BRIDGE
-	struct nf_hook_entries __rcu *hooks_bridge[NF_INET_NUMHOOKS];
-#endif
 #if IS_ENABLED(CONFIG_NF_DEFRAG_IPV4)
 	unsigned int defrag_ipv4_users;
 #endif
@@ -35,6 +45,14 @@ struct netns_nf {
 	unsigned int defrag_ipv6_users;
 #endif
 
+#if defined(CONFIG_NETFILTER_FAMILY_BRIDGE) || IS_ENABLED(CONFIG_IP_VS)
+#ifdef CONFIG_ANDROID_KABI_RESERVE
+	ANDROID_KABI_USE(1, struct netns_nf_extra *extra);
+#else
+	struct netns_nf_extra *extra;
+#endif
+#else
 	ANDROID_KABI_RESERVE(1);
+#endif
 };
 #endif

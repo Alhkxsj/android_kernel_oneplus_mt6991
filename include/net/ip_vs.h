@@ -37,7 +37,7 @@
 /* Generic access of ipvs struct */
 static inline struct netns_ipvs *net_ipvs(struct net* net)
 {
-	return net->ipvs;
+	return net->nf.extra->ipvs;
 }
 
 /* Connections' size value needed by ip_vs_ctl.c */

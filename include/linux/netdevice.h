@@ -2170,7 +2170,7 @@ struct net_device {
 	const struct iw_handler_def *wireless_handlers;
 	struct iw_public_data	*wireless_data;
 	const struct ethtool_ops *ethtool_ops;
-#ifdef CONFIG_NET_L3_MASTER_DEV
+#if defined(CONFIG_NET_L3_MASTER_DEV) && !defined(CONFIG_ANDROID_KABI_RESERVE)
 	const struct l3mdev_ops	*l3mdev_ops;
 #endif
 #if IS_ENABLED(CONFIG_IPV6)
@@ -2443,7 +2443,11 @@ struct net_device {
 
 	struct devlink_port	*devlink_port;
 
+#if defined(CONFIG_NET_L3_MASTER_DEV) && defined(CONFIG_ANDROID_KABI_RESERVE)
+	ANDROID_KABI_USE(1, const struct l3mdev_ops *l3mdev_ops);
+#else
 	ANDROID_KABI_RESERVE(1);
+#endif
 	ANDROID_KABI_RESERVE(2);
 	ANDROID_KABI_RESERVE(3);
 	ANDROID_KABI_RESERVE(4);

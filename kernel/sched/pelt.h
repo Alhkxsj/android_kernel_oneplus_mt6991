@@ -184,23 +184,26 @@ static inline void update_idle_rq_clock_pelt(struct rq *rq)
 #ifdef CONFIG_CFS_BANDWIDTH
 static inline void update_idle_cfs_rq_clock_pelt(struct cfs_rq *cfs_rq)
 {
+	struct cfs_rq_bandwidth *cfs_rq_b = cfs_rq_bw(cfs_rq);
 	u64 throttled;
 
-	if (unlikely(cfs_rq->throttle_count))
+	if (unlikely(cfs_rq_b->throttle_count))
 		throttled = U64_MAX;
 	else
-		throttled = cfs_rq->throttled_clock_pelt_time;
+		throttled = cfs_rq_b->throttled_clock_pelt_time;
 
-	u64_u32_store(cfs_rq->throttled_pelt_idle, throttled);
+	u64_u32_store(cfs_rq_b->throttled_pelt_idle, throttled);
 }
 
 /* rq->task_clock normalized against any time this cfs_rq has spent throttled */
 static inline u64 cfs_rq_clock_pelt(struct cfs_rq *cfs_rq)
 {
-	if (unlikely(cfs_rq->throttle_count))
-		return cfs_rq->throttled_clock_pelt - cfs_rq->throttled_clock_pelt_time;
+	struct cfs_rq_bandwidth *cfs_rq_b = cfs_rq_bw(cfs_rq);
 
-	return rq_clock_pelt(rq_of(cfs_rq)) - cfs_rq->throttled_clock_pelt_time;
+	if (unlikely(cfs_rq_b->throttle_count))
+		return cfs_rq_b->throttled_clock_pelt - cfs_rq_b->throttled_clock_pelt_time;
+
+	return rq_clock_pelt(rq_of(cfs_rq)) - cfs_rq_b->throttled_clock_pelt_time;
 }
 #else
 static inline void update_idle_cfs_rq_clock_pelt(struct cfs_rq *cfs_rq) { }
@@ -265,5 +268,4 @@ update_idle_rq_clock_pelt(struct rq *rq) { }
 
 static inline void update_idle_cfs_rq_clock_pelt(struct cfs_rq *cfs_rq) { }
 #endif
-
 

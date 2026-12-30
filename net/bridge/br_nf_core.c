@@ -71,7 +71,7 @@ static const u32 br_dst_default_metrics[RTAX_MAX] = {
 
 void br_netfilter_rtable_init(struct net_bridge *br)
 {
-	struct rtable *rt = &br->fake_rtable;
+	struct rtable *rt = &br_priv(br)->fake_rtable;
 
 	rcuref_init(&rt->dst.__rcuref, 1);
 	rt->dst.dev = br->dev;

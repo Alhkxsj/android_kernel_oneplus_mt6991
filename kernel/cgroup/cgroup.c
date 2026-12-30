@@ -75,10 +75,10 @@
 /*
  * To avoid confusing the compiler (and generating warnings) with code
  * that attempts to access what would be a 0-element array (i.e. sized
- * to a potentially empty array when CGROUP_SUBSYS_COUNT == 0), this
+ * to a potentially empty array when CGROUP_SUBSYS_COUNT_ACTIVE == 0), this
  * constant expression can be added.
  */
-#define CGROUP_HAS_SUBSYS_CONFIG	(CGROUP_SUBSYS_COUNT > 0)
+#define CGROUP_HAS_SUBSYS_CONFIG	(CGROUP_SUBSYS_COUNT_ACTIVE > 0)
 
 /*
  * cgroup_mutex is the master lock.  Any modification to cgroup or its
@@ -164,6 +164,105 @@ static struct static_key_true *cgroup_subsys_on_dfl_key[] = {
 #include <linux/cgroup_subsys.h>
 };
 #undef SUBSYS
+
+#ifdef CGROUP_PRIVATE_CONTROLLERS
+struct css_set_extra {
+	struct cgroup_subsys_state *subsys[CGROUP_PRIVATE_COUNT];
+	struct list_head e_cset_node[CGROUP_PRIVATE_COUNT];
+};
+
+/* The two boot-time objects are static and therefore have no allocation tail. */
+static struct css_set_extra init_css_set_extra;
+static struct cgroup_extra cgrp_dfl_root_extra;
+
+static struct css_set_extra *css_set_extra(struct css_set *cset)
+{
+	if (cset == &init_css_set)
+		return &init_css_set_extra;
+	return (struct css_set_extra *)(cset + 1);
+}
+
+/*
+ * Dynamic roots allocate the extension after struct cgroup_root.  Other
+ * cgroups allocate it after the full object and its ancestors[] storage.
+ * Trailing structure alignment padding remains untouched.  Both root and
+ * level must therefore be set before init_cgroup_housekeeping().  These
+ * tails share their owner's allocation and RCU lifetime.
+ */
+static struct cgroup_extra *cgroup_extra(struct cgroup *cgrp)
+{
+	if (cgrp == &cgrp_dfl_root.cgrp)
+		return &cgrp_dfl_root_extra;
+	if (!cgrp->level)
+		return (struct cgroup_extra *)(cgrp->root + 1);
+	return (struct cgroup_extra *)((char *)cgrp +
+		struct_size(cgrp, ancestors, cgrp->level + 1));
+}
+
+struct cgroup_subsys_state *css_set_private_css(struct css_set *cset, int ssid)
+{
+	return css_set_extra(cset)->subsys[ssid - CGROUP_SUBSYS_COUNT];
+}
+EXPORT_SYMBOL_GPL(css_set_private_css);
+
+#define CSS_SET_EXTRA_SIZE sizeof(struct css_set_extra)
+#else
+#define CSS_SET_EXTRA_SIZE 0
+#endif
+
+static struct cgroup_subsys_state **css_set_subsys_slot(struct css_set *cset,
+						     int ssid)
+{
+#ifdef CGROUP_PRIVATE_CONTROLLERS
+	if (ssid >= CGROUP_SUBSYS_COUNT)
+		return &css_set_extra(cset)->subsys[ssid - CGROUP_SUBSYS_COUNT];
+#endif
+	return &cset->subsys[ssid];
+}
+
+struct cgroup_subsys_state __rcu **
+cgroup_subsys_slot(struct cgroup *cgrp, int ssid)
+{
+#ifdef CGROUP_PRIVATE_CONTROLLERS
+	if (ssid >= CGROUP_SUBSYS_COUNT)
+		return &cgroup_extra(cgrp)->subsys[ssid - CGROUP_SUBSYS_COUNT];
+#endif
+	return &cgrp->subsys[ssid];
+}
+
+static struct list_head *css_set_e_cset_node(struct css_set *cset, int ssid)
+{
+#ifdef CGROUP_PRIVATE_CONTROLLERS
+	if (ssid >= CGROUP_SUBSYS_COUNT)
+		return &css_set_extra(cset)->e_cset_node[ssid - CGROUP_SUBSYS_COUNT];
+#endif
+	return &cset->e_cset_node[ssid];
+}
+
+static struct css_set *css_set_from_e_cset_node(struct list_head *node, int ssid)
+{
+#ifdef CGROUP_PRIVATE_CONTROLLERS
+	if (ssid >= CGROUP_SUBSYS_COUNT) {
+		struct css_set_extra *extra;
+
+		extra = container_of(node, struct css_set_extra,
+				     e_cset_node[ssid - CGROUP_SUBSYS_COUNT]);
+		if (extra == &init_css_set_extra)
+			return &init_css_set;
+		return (struct css_set *)extra - 1;
+	}
+#endif
+	return container_of(node, struct css_set, e_cset_node[ssid]);
+}
+
+static struct list_head *cgroup_e_csets(struct cgroup *cgrp, int ssid)
+{
+#ifdef CGROUP_PRIVATE_CONTROLLERS
+	if (ssid >= CGROUP_SUBSYS_COUNT)
+		return &cgroup_extra(cgrp)->e_csets[ssid - CGROUP_SUBSYS_COUNT];
+#endif
+	return &cgrp->e_csets[ssid];
+}
 
 static DEFINE_PER_CPU(struct cgroup_rstat_cpu, cgrp_dfl_root_rstat_cpu);
 
@@ -490,7 +589,7 @@ static struct cgroup_subsys_state *cgroup_css(struct cgroup *cgrp,
 					      struct cgroup_subsys *ss)
 {
 	if (CGROUP_HAS_SUBSYS_CONFIG && ss)
-		return rcu_dereference_check(cgrp->subsys[ss->id],
+		return rcu_dereference_check(*cgroup_subsys_slot(cgrp, ss->id),
 					lockdep_is_held(&cgroup_mutex));
 	else
 		return &cgrp->self;
@@ -556,7 +655,7 @@ struct cgroup_subsys_state *cgroup_e_css(struct cgroup *cgrp,
 		cgrp = cgroup_parent(cgrp);
 	} while (cgrp);
 
-	return init_css_set.subsys[ss->id];
+	return css_set_subsys(&init_css_set, ss->id);
 }
 
 /**
@@ -588,7 +687,7 @@ struct cgroup_subsys_state *cgroup_get_e_css(struct cgroup *cgrp,
 		cgrp = cgroup_parent(cgrp);
 	} while (cgrp);
 
-	css = init_css_set.subsys[ss->id];
+	css = css_set_subsys(&init_css_set, ss->id);
 	css_get(css);
 out_unlock:
 	rcu_read_unlock();
@@ -649,7 +748,7 @@ struct cgroup_subsys_state *of_css(struct kernfs_open_file *of)
 	 * be and stay valid until the enclosing operation is complete.
 	 */
 	if (CGROUP_HAS_SUBSYS_CONFIG && cft->ss)
-		return rcu_dereference_raw(cgrp->subsys[cft->ss->id]);
+		return rcu_dereference_raw(*cgroup_subsys_slot(cgrp, cft->ss->id));
 	else
 		return &cgrp->self;
 }
@@ -658,22 +757,22 @@ EXPORT_SYMBOL_GPL(of_css);
 /**
  * for_each_css - iterate all css's of a cgroup
  * @css: the iteration cursor
- * @ssid: the index of the subsystem, CGROUP_SUBSYS_COUNT after reaching the end
+ * @ssid: the index of the subsystem, CGROUP_SUBSYS_COUNT_ACTIVE after reaching the end
  * @cgrp: the target cgroup to iterate css's of
  *
  * Should be called under cgroup_mutex.
  */
 #define for_each_css(css, ssid, cgrp)					\
-	for ((ssid) = 0; (ssid) < CGROUP_SUBSYS_COUNT; (ssid)++)	\
+	for ((ssid) = 0; (ssid) < CGROUP_SUBSYS_COUNT_ACTIVE; (ssid)++)	\
 		if (!((css) = rcu_dereference_check(			\
-				(cgrp)->subsys[(ssid)],			\
+				*cgroup_subsys_slot((cgrp), (ssid)),	\
 				lockdep_is_held(&cgroup_mutex)))) { }	\
 		else
 
 /**
  * do_each_subsys_mask - filter for_each_subsys with a bitmask
  * @ss: the iteration cursor
- * @ssid: the index of @ss, CGROUP_SUBSYS_COUNT after reaching the end
+ * @ssid: the index of @ss, CGROUP_SUBSYS_COUNT_ACTIVE after reaching the end
  * @ss_mask: the bitmask
  *
  * The block will only run for cases where the ssid-th bit (1 << ssid) of
@@ -685,7 +784,7 @@ EXPORT_SYMBOL_GPL(of_css);
 		(ssid) = 0;						\
 		break;							\
 	}								\
-	for_each_set_bit(ssid, &__ss_mask, CGROUP_SUBSYS_COUNT) {	\
+	for_each_set_bit(ssid, &__ss_mask, CGROUP_SUBSYS_COUNT_ACTIVE) {	\
 		(ss) = cgroup_subsys[ssid];				\
 		{
 
@@ -911,14 +1010,15 @@ static void css_set_move_task(struct task_struct *task,
 #define CSS_SET_HASH_BITS	7
 static DEFINE_HASHTABLE(css_set_table, CSS_SET_HASH_BITS);
 
-static unsigned long css_set_hash(struct cgroup_subsys_state **css)
+static unsigned long css_set_hash(struct css_set *cset,
+				  struct cgroup_subsys_state **template)
 {
 	unsigned long key = 0UL;
 	struct cgroup_subsys *ss;
 	int i;
 
 	for_each_subsys(ss, i)
-		key += (unsigned long)css[i];
+		key += (unsigned long)(cset ? css_set_subsys(cset, i) : template[i]);
 	key = (key >> 16) ^ key;
 
 	return key;
@@ -939,8 +1039,8 @@ void put_css_set_locked(struct css_set *cset)
 
 	/* This css_set is dead. Unlink it and release cgroup and css refs */
 	for_each_subsys(ss, ssid) {
-		list_del(&cset->e_cset_node[ssid]);
-		css_put(cset->subsys[ssid]);
+		list_del(css_set_e_cset_node(cset, ssid));
+		css_put(css_set_subsys(cset, ssid));
 	}
 	hash_del(&cset->hlist);
 	css_set_count--;
@@ -978,14 +1078,17 @@ static bool compare_css_sets(struct css_set *cset,
 {
 	struct cgroup *new_dfl_cgrp;
 	struct list_head *l1, *l2;
+	struct cgroup_subsys *ss;
+	int ssid;
 
 	/*
 	 * On the default hierarchy, there can be csets which are
 	 * associated with the same set of cgroups but different csses.
 	 * Let's first ensure that csses match.
 	 */
-	if (memcmp(template, cset->subsys, sizeof(cset->subsys)))
-		return false;
+	for_each_subsys(ss, ssid)
+		if (template[ssid] != css_set_subsys(cset, ssid))
+			return false;
 
 
 	/* @cset's domain should match the default cgroup's */
@@ -1077,11 +1180,11 @@ static struct css_set *find_existing_css_set(struct css_set *old_cset,
 			 * @ss is not in this hierarchy, so we don't want
 			 * to change the css.
 			 */
-			template[i] = old_cset->subsys[i];
+			template[i] = css_set_subsys(old_cset, i);
 		}
 	}
 
-	key = css_set_hash(template);
+	key = css_set_hash(NULL, template);
 	hash_for_each_possible(css_set_table, cset, hlist, key) {
 		if (!compare_css_sets(cset, old_cset, cgrp, template))
 			continue;
@@ -1172,7 +1275,7 @@ static void link_css_set(struct list_head *tmp_links, struct css_set *cset,
 static struct css_set *find_css_set(struct css_set *old_cset,
 				    struct cgroup *cgrp)
 {
-	struct cgroup_subsys_state *template[CGROUP_SUBSYS_COUNT] = { };
+	struct cgroup_subsys_state *template[CGROUP_SUBSYS_COUNT_ACTIVE] = { };
 	struct css_set *cset;
 	struct list_head tmp_links;
 	struct cgrp_cset_link *link;
@@ -1193,7 +1296,7 @@ static struct css_set *find_css_set(struct css_set *old_cset,
 	if (cset)
 		return cset;
 
-	cset = kzalloc(sizeof(*cset), GFP_KERNEL);
+	cset = kzalloc(sizeof(*cset) + CSS_SET_EXTRA_SIZE, GFP_KERNEL);
 	if (!cset)
 		return NULL;
 
@@ -1218,7 +1321,8 @@ static struct css_set *find_css_set(struct css_set *old_cset,
 
 	/* Copy the set of subsystem state objects generated in
 	 * find_existing_css_set() */
-	memcpy(cset->subsys, template, sizeof(cset->subsys));
+	for_each_subsys(ss, ssid)
+		*css_set_subsys_slot(cset, ssid) = template[ssid];
 
 	spin_lock_irq(&css_set_lock);
 	/* Add reference counts and links from the new css_set. */
@@ -1235,14 +1339,14 @@ static struct css_set *find_css_set(struct css_set *old_cset,
 	css_set_count++;
 
 	/* Add @cset to the hash table */
-	key = css_set_hash(cset->subsys);
+	key = css_set_hash(cset, NULL);
 	hash_add(css_set_table, &cset->hlist, key);
 
 	for_each_subsys(ss, ssid) {
-		struct cgroup_subsys_state *css = cset->subsys[ssid];
+		struct cgroup_subsys_state *css = css_set_subsys(cset, ssid);
 
-		list_add_tail(&cset->e_cset_node[ssid],
-			      &css->cgroup->e_csets[ssid]);
+		list_add_tail(css_set_e_cset_node(cset, ssid),
+			      cgroup_e_csets(css->cgroup, ssid));
 		css_get(css);
 	}
 
@@ -1822,7 +1926,8 @@ int rebind_subsystems(struct cgroup_root *dst_root, u16 ss_mask)
 		struct cgroup_root *src_root = ss->root;
 		struct cgroup *scgrp = &src_root->cgrp;
 		struct cgroup_subsys_state *css = cgroup_css(scgrp, ss);
-		struct css_set *cset, *cset_pos;
+		struct css_set *cset;
+		struct list_head *node, *next;
 		struct css_task_iter *it;
 
 		WARN_ON(!css || cgroup_css(dcgrp, ss));
@@ -1835,17 +1940,17 @@ int rebind_subsystems(struct cgroup_root *dst_root, u16 ss_mask)
 		}
 
 		/* rebind */
-		RCU_INIT_POINTER(scgrp->subsys[ssid], NULL);
-		rcu_assign_pointer(dcgrp->subsys[ssid], css);
+		RCU_INIT_POINTER(*cgroup_subsys_slot(scgrp, ssid), NULL);
+		rcu_assign_pointer(*cgroup_subsys_slot(dcgrp, ssid), css);
 		ss->root = dst_root;
 
 		spin_lock_irq(&css_set_lock);
 		css->cgroup = dcgrp;
-		WARN_ON(!list_empty(&dcgrp->e_csets[ss->id]));
-		list_for_each_entry_safe(cset, cset_pos, &scgrp->e_csets[ss->id],
-					 e_cset_node[ss->id]) {
-			list_move_tail(&cset->e_cset_node[ss->id],
-				       &dcgrp->e_csets[ss->id]);
+		WARN_ON(!list_empty(cgroup_e_csets(dcgrp, ss->id)));
+		list_for_each_safe(node, next, cgroup_e_csets(scgrp, ss->id)) {
+			cset = css_set_from_e_cset_node(node, ss->id);
+			list_move_tail(css_set_e_cset_node(cset, ss->id),
+				       cgroup_e_csets(dcgrp, ss->id));
 			/*
 			 * all css_sets of scgrp together in same order to dcgrp,
 			 * patch in-flight iterators to preserve correct iteration.
@@ -1854,8 +1959,8 @@ int rebind_subsystems(struct cgroup_root *dst_root, u16 ss_mask)
 			 * update it->cset_head is enough here.
 			 */
 			list_for_each_entry(it, &cset->task_iters, iters_node)
-				if (it->cset_head == &scgrp->e_csets[ss->id])
-					it->cset_head = &dcgrp->e_csets[ss->id];
+				if (it->cset_head == cgroup_e_csets(scgrp, ss->id))
+					it->cset_head = cgroup_e_csets(dcgrp, ss->id);
 		}
 		spin_unlock_irq(&css_set_lock);
 
@@ -2021,7 +2126,7 @@ static void init_cgroup_housekeeping(struct cgroup *cgrp)
 	prev_cputime_init(&cgrp->prev_cputime);
 
 	for_each_subsys(ss, ssid)
-		INIT_LIST_HEAD(&cgrp->e_csets[ssid]);
+		INIT_LIST_HEAD(cgroup_e_csets(cgrp, ssid));
 
 	init_waitqueue_head(&cgrp->offline_waitq);
 	INIT_WORK(&cgrp->release_agent_work, cgroup1_release_agent);
@@ -2530,9 +2635,10 @@ struct task_struct *cgroup_taskset_next(struct cgroup_taskset *tset,
 			 * has its ->mg_dst_cset set.
 			 */
 			if (cset->mg_dst_cset)
-				*dst_cssp = cset->mg_dst_cset->subsys[tset->ssid];
+				*dst_cssp = css_set_subsys(cset->mg_dst_cset,
+							  tset->ssid);
 			else
-				*dst_cssp = cset->subsys[tset->ssid];
+				*dst_cssp = css_set_subsys(cset, tset->ssid);
 
 			return task;
 		}
@@ -2827,7 +2933,8 @@ int cgroup_migrate_prepare_dst(struct cgroup_mgctx *mgctx)
 			put_css_set(dst_cset);
 
 		for_each_subsys(ss, ssid)
-			if (src_cset->subsys[ssid] != dst_cset->subsys[ssid])
+			if (css_set_subsys(src_cset, ssid) !=
+			    css_set_subsys(dst_cset, ssid))
 				mgctx->ss_mask |= 1 << ssid;
 	}
 
@@ -3424,7 +3531,7 @@ static ssize_t cgroup_subtree_control_write(struct kernfs_open_file *of,
 			}
 			break;
 		} while_each_subsys_mask();
-		if (ssid == CGROUP_SUBSYS_COUNT)
+		if (ssid == CGROUP_SUBSYS_COUNT_ACTIVE)
 			return -EINVAL;
 	}
 
@@ -4812,7 +4919,7 @@ static struct css_set *css_task_iter_next_css_set(struct css_task_iter *it)
 	}
 
 	if (it->ss) {
-		cset = container_of(l, struct css_set, e_cset_node[it->ss->id]);
+		cset = css_set_from_e_cset_node(l, it->ss->id);
 	} else {
 		link = list_entry(l, struct cgrp_cset_link, cset_link);
 		cset = link->cset;
@@ -4975,7 +5082,7 @@ void css_task_iter_start(struct cgroup_subsys_state *css, unsigned int flags,
 	it->flags = flags;
 
 	if (CGROUP_HAS_SUBSYS_CONFIG && it->ss)
-		it->cset_pos = &css->cgroup->e_csets[css->ss->id];
+		it->cset_pos = cgroup_e_csets(css->cgroup, css->ss->id);
 	else
 		it->cset_pos = &css->cgroup->cset_links;
 
@@ -5543,7 +5650,7 @@ static int online_css(struct cgroup_subsys_state *css)
 		ret = ss->css_online(css);
 	if (!ret) {
 		css->flags |= CSS_ONLINE;
-		rcu_assign_pointer(css->cgroup->subsys[ss->id], css);
+		rcu_assign_pointer(*cgroup_subsys_slot(css->cgroup, ss->id), css);
 
 		atomic_inc(&css->online_cnt);
 		if (css->parent)
@@ -5566,7 +5673,7 @@ static void offline_css(struct cgroup_subsys_state *css)
 		ss->css_offline(css);
 
 	css->flags &= ~CSS_ONLINE;
-	RCU_INIT_POINTER(css->cgroup->subsys[ss->id], NULL);
+	RCU_INIT_POINTER(*cgroup_subsys_slot(css->cgroup, ss->id), NULL);
 
 	wake_up_all(&css->cgroup->offline_waitq);
 }
@@ -5640,7 +5747,8 @@ static struct cgroup *cgroup_create(struct cgroup *parent, const char *name,
 	int ret;
 
 	/* allocate the cgroup and its ID, 0 is reserved for the root */
-	cgrp = kzalloc(struct_size(cgrp, ancestors, (level + 1)), GFP_KERNEL);
+	cgrp = kzalloc(size_add(struct_size(cgrp, ancestors, (level + 1)),
+				CGROUP_EXTRA_SIZE), GFP_KERNEL);
 	if (!cgrp)
 		return ERR_PTR(-ENOMEM);
 
@@ -5660,11 +5768,10 @@ static struct cgroup *cgroup_create(struct cgroup *parent, const char *name,
 	}
 	cgrp->kn = kn;
 
-	init_cgroup_housekeeping(cgrp);
-
 	cgrp->self.parent = &parent->self;
 	cgrp->root = root;
 	cgrp->level = level;
+	init_cgroup_housekeeping(cgrp);
 
 	ret = psi_cgroup_alloc(cgrp);
 	if (ret)
@@ -6061,7 +6168,7 @@ static void __init cgroup_init_subsys(struct cgroup_subsys *ss, bool early)
 	 * pointer to this state - since the subsystem is
 	 * newly registered, all tasks and hence the
 	 * init_css_set is in the subsystem's root cgroup. */
-	init_css_set.subsys[ss->id] = css;
+	*css_set_subsys_slot(&init_css_set, ss->id) = css;
 
 	have_fork_callback |= (bool)ss->fork << ss->id;
 	have_exit_callback |= (bool)ss->exit << ss->id;
@@ -6126,7 +6233,8 @@ int __init cgroup_init(void)
 	struct cgroup_subsys *ss;
 	int ssid;
 
-	BUILD_BUG_ON(CGROUP_SUBSYS_COUNT > 16);
+	BUILD_BUG_ON(ARRAY_SIZE(cgroup_subsys) != CGROUP_SUBSYS_COUNT_ACTIVE);
+	BUILD_BUG_ON(CGROUP_SUBSYS_COUNT_ACTIVE > 16);
 	BUG_ON(cgroup_init_cftypes(NULL, cgroup_base_files));
 	BUG_ON(cgroup_init_cftypes(NULL, cgroup_psi_files));
 	BUG_ON(cgroup_init_cftypes(NULL, cgroup1_base_files));
@@ -6142,7 +6250,7 @@ int __init cgroup_init(void)
 	 * it during init.
 	 */
 	hash_add(css_set_table, &init_css_set.hlist,
-		 css_set_hash(init_css_set.subsys));
+		 css_set_hash(&init_css_set, NULL));
 
 	BUG_ON(cgroup_setup_root(&cgrp_dfl_root, 0));
 
@@ -6151,7 +6259,7 @@ int __init cgroup_init(void)
 	for_each_subsys(ss, ssid) {
 		if (ss->early_init) {
 			struct cgroup_subsys_state *css =
-				init_css_set.subsys[ss->id];
+				css_set_subsys(&init_css_set, ss->id);
 
 			css->id = cgroup_idr_alloc(&ss->css_idr, css, 1, 2,
 						   GFP_KERNEL);
@@ -6160,8 +6268,8 @@ int __init cgroup_init(void)
 			cgroup_init_subsys(ss, false);
 		}
 
-		list_add_tail(&init_css_set.e_cset_node[ssid],
-			      &cgrp_dfl_root.cgrp.e_csets[ssid]);
+		list_add_tail(css_set_e_cset_node(&init_css_set, ssid),
+			      cgroup_e_csets(&cgrp_dfl_root.cgrp, ssid));
 
 		/*
 		 * Setting dfl_root subsys_mask needs to consider the
@@ -6196,17 +6304,17 @@ int __init cgroup_init(void)
 		}
 
 		if (ss->bind)
-			ss->bind(init_css_set.subsys[ssid]);
+			ss->bind(css_set_subsys(&init_css_set, ssid));
 
 		cgroup_lock();
-		css_populate_dir(init_css_set.subsys[ssid]);
+		css_populate_dir(css_set_subsys(&init_css_set, ssid));
 		cgroup_unlock();
 	}
 
 	/* init_css_set.subsys[] has been updated, re-hash */
 	hash_del(&init_css_set.hlist);
 	hash_add(css_set_table, &init_css_set.hlist,
-		 css_set_hash(init_css_set.subsys));
+		 css_set_hash(&init_css_set, NULL));
 
 	WARN_ON(sysfs_create_mount_point(fs_kobj, "cgroup"));
 	WARN_ON(register_filesystem(&cgroup_fs_type));

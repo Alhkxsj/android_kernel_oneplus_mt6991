@@ -1496,6 +1496,28 @@ void nft_trace_notify(const struct nft_pktinfo *pkt,
 #define MODULE_ALIAS_NFT_OBJ(type) \
 	MODULE_ALIAS("nft-obj-" __stringify(type))
 
+struct nftables_pernet {
+	struct list_head	tables;
+	struct list_head	commit_list;
+	struct list_head	binding_list;
+	struct list_head	module_list;
+	struct list_head	notify_list;
+	struct mutex		commit_mutex;
+	u64			table_handle;
+	u64			tstamp;
+	unsigned int		base_seq;
+	unsigned int		gc_seq;
+	u8			validate_state;
+	u8			gencursor;
+};
+
+extern unsigned int nf_tables_net_id;
+
+static inline struct nftables_pernet *nft_pernet(const struct net *net)
+{
+	return net_generic(net, nf_tables_net_id);
+}
+
 #if IS_ENABLED(CONFIG_NF_TABLES)
 
 /*
@@ -1512,7 +1534,7 @@ void nft_trace_notify(const struct nft_pktinfo *pkt,
  */
 static inline unsigned int nft_gencursor_next(const struct net *net)
 {
-	return net->nft.gencursor + 1 == 1 ? 1 : 0;
+	return nft_pernet(net)->gencursor + 1 == 1 ? 1 : 0;
 }
 
 static inline u8 nft_genmask_next(const struct net *net)
@@ -1523,7 +1545,7 @@ static inline u8 nft_genmask_next(const struct net *net)
 static inline u8 nft_genmask_cur(const struct net *net)
 {
 	/* Use READ_ONCE() to prevent refetching the value for atomicity */
-	return 1 << READ_ONCE(net->nft.gencursor);
+	return 1 << READ_ONCE(nft_pernet(net)->gencursor);
 }
 
 #define NFT_GENMASK_ANY		((1 << 0) | (1 << 1))
@@ -1788,27 +1810,6 @@ __printf(2, 3) int nft_request_module(struct net *net, const char *fmt, ...);
 #else
 static inline int nft_request_module(struct net *net, const char *fmt, ...) { return -ENOENT; }
 #endif
-
-struct nftables_pernet {
-	struct list_head	tables;
-	struct list_head	commit_list;
-	struct list_head	binding_list;
-	struct list_head	module_list;
-	struct list_head	notify_list;
-	struct mutex		commit_mutex;
-	u64			table_handle;
-	u64			tstamp;
-	unsigned int		base_seq;
-	unsigned int		gc_seq;
-	u8			validate_state;
-};
-
-extern unsigned int nf_tables_net_id;
-
-static inline struct nftables_pernet *nft_pernet(const struct net *net)
-{
-	return net_generic(net, nf_tables_net_id);
-}
 
 static inline u64 nft_net_tstamp(const struct net *net)
 {

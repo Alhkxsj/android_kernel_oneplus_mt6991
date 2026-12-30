@@ -79,6 +79,7 @@ static int sctp_inet6addr_event(struct notifier_block *this, unsigned long ev,
 	struct sctp_sockaddr_entry *addr = NULL;
 	struct sctp_sockaddr_entry *temp;
 	struct net *net = dev_net(ifa->idev->dev);
+	struct netns_sctp *sn = sctp_pernet(net);
 	int found = 0;
 
 	switch (ev) {
@@ -89,16 +90,16 @@ static int sctp_inet6addr_event(struct notifier_block *this, unsigned long ev,
 			addr->a.v6.sin6_addr = ifa->addr;
 			addr->a.v6.sin6_scope_id = ifa->idev->dev->ifindex;
 			addr->valid = 1;
-			spin_lock_bh(&net->sctp.local_addr_lock);
-			list_add_tail_rcu(&addr->list, &net->sctp.local_addr_list);
+			spin_lock_bh(&sn->local_addr_lock);
+			list_add_tail_rcu(&addr->list, &sn->local_addr_list);
 			sctp_addr_wq_mgmt(net, addr, SCTP_ADDR_NEW);
-			spin_unlock_bh(&net->sctp.local_addr_lock);
+			spin_unlock_bh(&sn->local_addr_lock);
 		}
 		break;
 	case NETDEV_DOWN:
-		spin_lock_bh(&net->sctp.local_addr_lock);
+		spin_lock_bh(&sn->local_addr_lock);
 		list_for_each_entry_safe(addr, temp,
-					&net->sctp.local_addr_list, list) {
+					&sn->local_addr_list, list) {
 			if (addr->a.sa.sa_family == AF_INET6 &&
 			    ipv6_addr_equal(&addr->a.v6.sin6_addr,
 					    &ifa->addr) &&
@@ -110,7 +111,7 @@ static int sctp_inet6addr_event(struct notifier_block *this, unsigned long ev,
 				break;
 			}
 		}
-		spin_unlock_bh(&net->sctp.local_addr_lock);
+		spin_unlock_bh(&sn->local_addr_lock);
 		if (found)
 			kfree_rcu(addr, rcu);
 		break;

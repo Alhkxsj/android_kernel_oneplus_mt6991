@@ -104,7 +104,7 @@ struct netns_ipv4 {
 	/* Shall we try to damage output packets if routing dev changes? */
 	u8 sysctl_ip_dynaddr;
 	u8 sysctl_ip_early_demux;
-#ifdef CONFIG_NET_L3_MASTER_DEV
+#if defined(CONFIG_NET_L3_MASTER_DEV) && !defined(CONFIG_ANDROID_KABI_RESERVE)
 	u8 sysctl_raw_l3mdev_accept;
 #endif
 	u8 sysctl_tcp_early_demux;
@@ -114,7 +114,7 @@ struct netns_ipv4 {
 
 	u8 sysctl_fwmark_reflect;
 	u8 sysctl_tcp_fwmark_accept;
-#ifdef CONFIG_NET_L3_MASTER_DEV
+#if defined(CONFIG_NET_L3_MASTER_DEV) && !defined(CONFIG_ANDROID_KABI_RESERVE)
 	u8 sysctl_tcp_l3mdev_accept;
 #endif
 	u8 sysctl_tcp_mtu_probing;
@@ -198,7 +198,7 @@ struct netns_ipv4 {
 	u8 sysctl_fib_notify_on_flag_change;
 	u8 sysctl_tcp_syn_linear_timeouts;
 
-#ifdef CONFIG_NET_L3_MASTER_DEV
+#if defined(CONFIG_NET_L3_MASTER_DEV) && !defined(CONFIG_ANDROID_KABI_RESERVE)
 	u8 sysctl_udp_l3mdev_accept;
 #endif
 
@@ -241,6 +241,14 @@ struct netns_ipv4 {
 	atomic_t	rt_genid;
 	siphash_key_t	ip_id_key;
 
+#if defined(CONFIG_NET_L3_MASTER_DEV) && defined(CONFIG_ANDROID_KABI_RESERVE)
+	ANDROID_KABI_USE(1, struct {
+		u8 sysctl_raw_l3mdev_accept;
+		u8 sysctl_tcp_l3mdev_accept;
+		u8 sysctl_udp_l3mdev_accept;
+	});
+#else
 	ANDROID_KABI_RESERVE(1);
+#endif
 };
 #endif

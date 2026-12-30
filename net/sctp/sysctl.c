@@ -94,46 +94,48 @@ static struct ctl_table sctp_table[] = {
 #define SCTP_PF_RETRANS_IDX    2
 #define SCTP_PS_RETRANS_IDX    3
 
+/* Only the member offsets are used when relocating the table for each net. */
+static struct netns_sctp sctp_sysctl_template;
 static struct ctl_table sctp_net_table[] = {
 	[SCTP_RTO_MIN_IDX] = {
 		.procname	= "rto_min",
-		.data		= &init_net.sctp.rto_min,
+		.data		= &sctp_sysctl_template.rto_min,
 		.maxlen		= sizeof(unsigned int),
 		.mode		= 0644,
 		.proc_handler	= proc_sctp_do_rto_min,
 		.extra1         = SYSCTL_ONE,
-		.extra2         = &init_net.sctp.rto_max
+		.extra2         = &sctp_sysctl_template.rto_max
 	},
 	[SCTP_RTO_MAX_IDX] =  {
 		.procname	= "rto_max",
-		.data		= &init_net.sctp.rto_max,
+		.data		= &sctp_sysctl_template.rto_max,
 		.maxlen		= sizeof(unsigned int),
 		.mode		= 0644,
 		.proc_handler	= proc_sctp_do_rto_max,
-		.extra1         = &init_net.sctp.rto_min,
+		.extra1         = &sctp_sysctl_template.rto_min,
 		.extra2         = &timer_max
 	},
 	[SCTP_PF_RETRANS_IDX] = {
 		.procname	= "pf_retrans",
-		.data		= &init_net.sctp.pf_retrans,
+		.data		= &sctp_sysctl_template.pf_retrans,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
 		.extra1		= SYSCTL_ZERO,
-		.extra2		= &init_net.sctp.ps_retrans,
+		.extra2		= &sctp_sysctl_template.ps_retrans,
 	},
 	[SCTP_PS_RETRANS_IDX] = {
 		.procname	= "ps_retrans",
-		.data		= &init_net.sctp.ps_retrans,
+		.data		= &sctp_sysctl_template.ps_retrans,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
-		.extra1		= &init_net.sctp.pf_retrans,
+		.extra1		= &sctp_sysctl_template.pf_retrans,
 		.extra2		= &ps_retrans_max,
 	},
 	{
 		.procname	= "rto_initial",
-		.data		= &init_net.sctp.rto_initial,
+		.data		= &sctp_sysctl_template.rto_initial,
 		.maxlen		= sizeof(unsigned int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
@@ -142,7 +144,7 @@ static struct ctl_table sctp_net_table[] = {
 	},
 	{
 		.procname	= "rto_alpha_exp_divisor",
-		.data		= &init_net.sctp.rto_alpha,
+		.data		= &sctp_sysctl_template.rto_alpha,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_sctp_do_alpha_beta,
@@ -151,7 +153,7 @@ static struct ctl_table sctp_net_table[] = {
 	},
 	{
 		.procname	= "rto_beta_exp_divisor",
-		.data		= &init_net.sctp.rto_beta,
+		.data		= &sctp_sysctl_template.rto_beta,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_sctp_do_alpha_beta,
@@ -160,7 +162,7 @@ static struct ctl_table sctp_net_table[] = {
 	},
 	{
 		.procname	= "max_burst",
-		.data		= &init_net.sctp.max_burst,
+		.data		= &sctp_sysctl_template.max_burst,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
@@ -169,21 +171,21 @@ static struct ctl_table sctp_net_table[] = {
 	},
 	{
 		.procname	= "cookie_preserve_enable",
-		.data		= &init_net.sctp.cookie_preserve_enable,
+		.data		= &sctp_sysctl_template.cookie_preserve_enable,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec,
 	},
 	{
 		.procname	= "cookie_hmac_alg",
-		.data		= &init_net.sctp.sctp_hmac_alg,
+		.data		= &sctp_sysctl_template.sctp_hmac_alg,
 		.maxlen		= 8,
 		.mode		= 0644,
 		.proc_handler	= proc_sctp_do_hmac_alg,
 	},
 	{
 		.procname	= "valid_cookie_life",
-		.data		= &init_net.sctp.valid_cookie_life,
+		.data		= &sctp_sysctl_template.valid_cookie_life,
 		.maxlen		= sizeof(unsigned int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
@@ -192,7 +194,7 @@ static struct ctl_table sctp_net_table[] = {
 	},
 	{
 		.procname	= "sack_timeout",
-		.data		= &init_net.sctp.sack_timeout,
+		.data		= &sctp_sysctl_template.sack_timeout,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
@@ -201,7 +203,7 @@ static struct ctl_table sctp_net_table[] = {
 	},
 	{
 		.procname	= "hb_interval",
-		.data		= &init_net.sctp.hb_interval,
+		.data		= &sctp_sysctl_template.hb_interval,
 		.maxlen		= sizeof(unsigned int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
@@ -210,7 +212,7 @@ static struct ctl_table sctp_net_table[] = {
 	},
 	{
 		.procname	= "association_max_retrans",
-		.data		= &init_net.sctp.max_retrans_association,
+		.data		= &sctp_sysctl_template.max_retrans_association,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
@@ -219,7 +221,7 @@ static struct ctl_table sctp_net_table[] = {
 	},
 	{
 		.procname	= "path_max_retrans",
-		.data		= &init_net.sctp.max_retrans_path,
+		.data		= &sctp_sysctl_template.max_retrans_path,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
@@ -228,7 +230,7 @@ static struct ctl_table sctp_net_table[] = {
 	},
 	{
 		.procname	= "max_init_retransmits",
-		.data		= &init_net.sctp.max_retrans_init,
+		.data		= &sctp_sysctl_template.max_retrans_init,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
@@ -237,84 +239,84 @@ static struct ctl_table sctp_net_table[] = {
 	},
 	{
 		.procname	= "sndbuf_policy",
-		.data		= &init_net.sctp.sndbuf_policy,
+		.data		= &sctp_sysctl_template.sndbuf_policy,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec,
 	},
 	{
 		.procname	= "rcvbuf_policy",
-		.data		= &init_net.sctp.rcvbuf_policy,
+		.data		= &sctp_sysctl_template.rcvbuf_policy,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec,
 	},
 	{
 		.procname	= "default_auto_asconf",
-		.data		= &init_net.sctp.default_auto_asconf,
+		.data		= &sctp_sysctl_template.default_auto_asconf,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec,
 	},
 	{
 		.procname	= "addip_enable",
-		.data		= &init_net.sctp.addip_enable,
+		.data		= &sctp_sysctl_template.addip_enable,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec,
 	},
 	{
 		.procname	= "addip_noauth_enable",
-		.data		= &init_net.sctp.addip_noauth,
+		.data		= &sctp_sysctl_template.addip_noauth,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec,
 	},
 	{
 		.procname	= "prsctp_enable",
-		.data		= &init_net.sctp.prsctp_enable,
+		.data		= &sctp_sysctl_template.prsctp_enable,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec,
 	},
 	{
 		.procname	= "reconf_enable",
-		.data		= &init_net.sctp.reconf_enable,
+		.data		= &sctp_sysctl_template.reconf_enable,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec,
 	},
 	{
 		.procname	= "auth_enable",
-		.data		= &init_net.sctp.auth_enable,
+		.data		= &sctp_sysctl_template.auth_enable,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_sctp_do_auth,
 	},
 	{
 		.procname	= "intl_enable",
-		.data		= &init_net.sctp.intl_enable,
+		.data		= &sctp_sysctl_template.intl_enable,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec,
 	},
 	{
 		.procname	= "ecn_enable",
-		.data		= &init_net.sctp.ecn_enable,
+		.data		= &sctp_sysctl_template.ecn_enable,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec,
 	},
 	{
 		.procname	= "plpmtud_probe_interval",
-		.data		= &init_net.sctp.probe_interval,
+		.data		= &sctp_sysctl_template.probe_interval,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_sctp_do_probe_interval,
 	},
 	{
 		.procname	= "udp_port",
-		.data		= &init_net.sctp.udp_port,
+		.data		= &sctp_sysctl_template.udp_port,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_sctp_do_udp_port,
@@ -323,7 +325,7 @@ static struct ctl_table sctp_net_table[] = {
 	},
 	{
 		.procname	= "encap_port",
-		.data		= &init_net.sctp.encap_port,
+		.data		= &sctp_sysctl_template.encap_port,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
@@ -332,7 +334,7 @@ static struct ctl_table sctp_net_table[] = {
 	},
 	{
 		.procname	= "addr_scope_policy",
-		.data		= &init_net.sctp.scope_policy,
+		.data		= &sctp_sysctl_template.scope_policy,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
@@ -341,7 +343,7 @@ static struct ctl_table sctp_net_table[] = {
 	},
 	{
 		.procname	= "rwnd_update_shift",
-		.data		= &init_net.sctp.rwnd_upd_shift,
+		.data		= &sctp_sysctl_template.rwnd_upd_shift,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= &proc_dointvec_minmax,
@@ -350,7 +352,7 @@ static struct ctl_table sctp_net_table[] = {
 	},
 	{
 		.procname	= "max_autoclose",
-		.data		= &init_net.sctp.max_autoclose,
+		.data		= &sctp_sysctl_template.max_autoclose,
 		.maxlen		= sizeof(unsigned long),
 		.mode		= 0644,
 		.proc_handler	= &proc_doulongvec_minmax,
@@ -360,7 +362,7 @@ static struct ctl_table sctp_net_table[] = {
 #ifdef CONFIG_NET_L3_MASTER_DEV
 	{
 		.procname	= "l3mdev_accept",
-		.data		= &init_net.sctp.l3mdev_accept,
+		.data		= &sctp_sysctl_template.l3mdev_accept,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
@@ -370,14 +372,14 @@ static struct ctl_table sctp_net_table[] = {
 #endif
 	{
 		.procname	= "pf_enable",
-		.data		= &init_net.sctp.pf_enable,
+		.data		= &sctp_sysctl_template.pf_enable,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec,
 	},
 	{
 		.procname	= "pf_expose",
-		.data		= &init_net.sctp.pf_expose,
+		.data		= &sctp_sysctl_template.pf_expose,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
@@ -391,8 +393,8 @@ static struct ctl_table sctp_net_table[] = {
 static int proc_sctp_do_hmac_alg(struct ctl_table *ctl, int write,
 				 void *buffer, size_t *lenp, loff_t *ppos)
 {
-	struct net *net = container_of(ctl->data, struct net,
-				       sctp.sctp_hmac_alg);
+	struct netns_sctp *sn = container_of(ctl->data, struct netns_sctp,
+					     sctp_hmac_alg);
 	struct ctl_table tbl;
 	bool changed = false;
 	char *none = "none";
@@ -405,7 +407,7 @@ static int proc_sctp_do_hmac_alg(struct ctl_table *ctl, int write,
 		tbl.data = tmp;
 		tbl.maxlen = sizeof(tmp);
 	} else {
-		tbl.data = net->sctp.sctp_hmac_alg ? : none;
+		tbl.data = sn->sctp_hmac_alg ? : none;
 		tbl.maxlen = strlen(tbl.data);
 	}
 
@@ -413,18 +415,18 @@ static int proc_sctp_do_hmac_alg(struct ctl_table *ctl, int write,
 	if (write && ret == 0) {
 #ifdef CONFIG_CRYPTO_MD5
 		if (!strncmp(tmp, "md5", 3)) {
-			net->sctp.sctp_hmac_alg = "md5";
+			sn->sctp_hmac_alg = "md5";
 			changed = true;
 		}
 #endif
 #ifdef CONFIG_CRYPTO_SHA1
 		if (!strncmp(tmp, "sha1", 4)) {
-			net->sctp.sctp_hmac_alg = "sha1";
+			sn->sctp_hmac_alg = "sha1";
 			changed = true;
 		}
 #endif
 		if (!strncmp(tmp, "none", 4)) {
-			net->sctp.sctp_hmac_alg = NULL;
+			sn->sctp_hmac_alg = NULL;
 			changed = true;
 		}
 		if (!changed)
@@ -437,7 +439,8 @@ static int proc_sctp_do_hmac_alg(struct ctl_table *ctl, int write,
 static int proc_sctp_do_rto_min(struct ctl_table *ctl, int write,
 				void *buffer, size_t *lenp, loff_t *ppos)
 {
-	struct net *net = container_of(ctl->data, struct net, sctp.rto_min);
+	struct netns_sctp *sn = container_of(ctl->data, struct netns_sctp,
+					     rto_min);
 	unsigned int min = *(unsigned int *) ctl->extra1;
 	unsigned int max = *(unsigned int *) ctl->extra2;
 	struct ctl_table tbl;
@@ -449,14 +452,14 @@ static int proc_sctp_do_rto_min(struct ctl_table *ctl, int write,
 	if (write)
 		tbl.data = &new_value;
 	else
-		tbl.data = &net->sctp.rto_min;
+		tbl.data = &sn->rto_min;
 
 	ret = proc_dointvec(&tbl, write, buffer, lenp, ppos);
 	if (write && ret == 0) {
 		if (new_value > max || new_value < min)
 			return -EINVAL;
 
-		net->sctp.rto_min = new_value;
+		sn->rto_min = new_value;
 	}
 
 	return ret;
@@ -465,7 +468,8 @@ static int proc_sctp_do_rto_min(struct ctl_table *ctl, int write,
 static int proc_sctp_do_rto_max(struct ctl_table *ctl, int write,
 				void *buffer, size_t *lenp, loff_t *ppos)
 {
-	struct net *net = container_of(ctl->data, struct net, sctp.rto_max);
+	struct netns_sctp *sn = container_of(ctl->data, struct netns_sctp,
+					     rto_max);
 	unsigned int min = *(unsigned int *) ctl->extra1;
 	unsigned int max = *(unsigned int *) ctl->extra2;
 	struct ctl_table tbl;
@@ -477,14 +481,14 @@ static int proc_sctp_do_rto_max(struct ctl_table *ctl, int write,
 	if (write)
 		tbl.data = &new_value;
 	else
-		tbl.data = &net->sctp.rto_max;
+		tbl.data = &sn->rto_max;
 
 	ret = proc_dointvec(&tbl, write, buffer, lenp, ppos);
 	if (write && ret == 0) {
 		if (new_value > max || new_value < min)
 			return -EINVAL;
 
-		net->sctp.rto_max = new_value;
+		sn->rto_max = new_value;
 	}
 
 	return ret;
@@ -503,7 +507,8 @@ static int proc_sctp_do_alpha_beta(struct ctl_table *ctl, int write,
 static int proc_sctp_do_auth(struct ctl_table *ctl, int write,
 			     void *buffer, size_t *lenp, loff_t *ppos)
 {
-	struct net *net = container_of(ctl->data, struct net, sctp.auth_enable);
+	struct netns_sctp *sn = container_of(ctl->data, struct netns_sctp,
+					     auth_enable);
 	struct ctl_table tbl;
 	int new_value, ret;
 
@@ -513,13 +518,13 @@ static int proc_sctp_do_auth(struct ctl_table *ctl, int write,
 	if (write)
 		tbl.data = &new_value;
 	else
-		tbl.data = &net->sctp.auth_enable;
+		tbl.data = &sn->auth_enable;
 
 	ret = proc_dointvec(&tbl, write, buffer, lenp, ppos);
 	if (write && ret == 0) {
-		struct sock *sk = net->sctp.ctl_sock;
+		struct sock *sk = sn->ctl_sock;
 
-		net->sctp.auth_enable = new_value;
+		sn->auth_enable = new_value;
 		/* Update the value in the control socket */
 		lock_sock(sk);
 		sctp_sk(sk)->ep->auth_enable = new_value;
@@ -532,7 +537,8 @@ static int proc_sctp_do_auth(struct ctl_table *ctl, int write,
 static int proc_sctp_do_udp_port(struct ctl_table *ctl, int write,
 				 void *buffer, size_t *lenp, loff_t *ppos)
 {
-	struct net *net = container_of(ctl->data, struct net, sctp.udp_port);
+	struct netns_sctp *sn = container_of(ctl->data, struct netns_sctp,
+					     udp_port);
 	unsigned int min = *(unsigned int *)ctl->extra1;
 	unsigned int max = *(unsigned int *)ctl->extra2;
 	struct ctl_table tbl;
@@ -544,26 +550,26 @@ static int proc_sctp_do_udp_port(struct ctl_table *ctl, int write,
 	if (write)
 		tbl.data = &new_value;
 	else
-		tbl.data = &net->sctp.udp_port;
+		tbl.data = &sn->udp_port;
 
 	ret = proc_dointvec(&tbl, write, buffer, lenp, ppos);
 	if (write && ret == 0) {
-		struct sock *sk = net->sctp.ctl_sock;
+		struct sock *sk = sn->ctl_sock;
 
 		if (new_value > max || new_value < min)
 			return -EINVAL;
 
-		net->sctp.udp_port = new_value;
-		sctp_udp_sock_stop(net);
+		sn->udp_port = new_value;
+		sctp_udp_sock_stop(sn->net);
 		if (new_value) {
-			ret = sctp_udp_sock_start(net);
+			ret = sctp_udp_sock_start(sn->net);
 			if (ret)
-				net->sctp.udp_port = 0;
+				sn->udp_port = 0;
 		}
 
 		/* Update the value in the control socket */
 		lock_sock(sk);
-		sctp_sk(sk)->udp_port = htons(net->sctp.udp_port);
+		sctp_sk(sk)->udp_port = htons(sn->udp_port);
 		release_sock(sk);
 	}
 
@@ -573,8 +579,8 @@ static int proc_sctp_do_udp_port(struct ctl_table *ctl, int write,
 static int proc_sctp_do_probe_interval(struct ctl_table *ctl, int write,
 				       void *buffer, size_t *lenp, loff_t *ppos)
 {
-	struct net *net = container_of(ctl->data, struct net,
-				       sctp.probe_interval);
+	struct netns_sctp *sn = container_of(ctl->data, struct netns_sctp,
+					     probe_interval);
 	struct ctl_table tbl;
 	int ret, new_value;
 
@@ -584,14 +590,14 @@ static int proc_sctp_do_probe_interval(struct ctl_table *ctl, int write,
 	if (write)
 		tbl.data = &new_value;
 	else
-		tbl.data = &net->sctp.probe_interval;
+		tbl.data = &sn->probe_interval;
 
 	ret = proc_dointvec(&tbl, write, buffer, lenp, ppos);
 	if (write && ret == 0) {
 		if (new_value && new_value < SCTP_PROBE_TIMER_MIN)
 			return -EINVAL;
 
-		net->sctp.probe_interval = new_value;
+		sn->probe_interval = new_value;
 	}
 
 	return ret;
@@ -599,6 +605,7 @@ static int proc_sctp_do_probe_interval(struct ctl_table *ctl, int write,
 
 int sctp_sysctl_net_register(struct net *net)
 {
+	struct netns_sctp *sn = sctp_pernet(net);
 	struct ctl_table *table;
 	int i;
 
@@ -607,17 +614,17 @@ int sctp_sysctl_net_register(struct net *net)
 		return -ENOMEM;
 
 	for (i = 0; table[i].data; i++)
-		table[i].data += (char *)(&net->sctp) - (char *)&init_net.sctp;
+		table[i].data = (char *)sn + ((char *)table[i].data -
+					      (char *)&sctp_sysctl_template);
 
-	table[SCTP_RTO_MIN_IDX].extra2 = &net->sctp.rto_max;
-	table[SCTP_RTO_MAX_IDX].extra1 = &net->sctp.rto_min;
-	table[SCTP_PF_RETRANS_IDX].extra2 = &net->sctp.ps_retrans;
-	table[SCTP_PS_RETRANS_IDX].extra1 = &net->sctp.pf_retrans;
+	table[SCTP_RTO_MIN_IDX].extra2 = &sn->rto_max;
+	table[SCTP_RTO_MAX_IDX].extra1 = &sn->rto_min;
+	table[SCTP_PF_RETRANS_IDX].extra2 = &sn->ps_retrans;
+	table[SCTP_PS_RETRANS_IDX].extra1 = &sn->pf_retrans;
 
-	net->sctp.sysctl_header = register_net_sysctl_sz(net, "net/sctp",
-							 table,
-							 ARRAY_SIZE(sctp_net_table));
-	if (net->sctp.sysctl_header == NULL) {
+	sn->sysctl_header = register_net_sysctl_sz(net, "net/sctp", table,
+						   ARRAY_SIZE(sctp_net_table));
+	if (!sn->sysctl_header) {
 		kfree(table);
 		return -ENOMEM;
 	}
@@ -626,10 +633,11 @@ int sctp_sysctl_net_register(struct net *net)
 
 void sctp_sysctl_net_unregister(struct net *net)
 {
+	struct netns_sctp *sn = sctp_pernet(net);
 	struct ctl_table *table;
 
-	table = net->sctp.sysctl_header->ctl_table_arg;
-	unregister_net_sysctl_table(net->sctp.sysctl_header);
+	table = sn->sysctl_header->ctl_table_arg;
+	unregister_net_sysctl_table(sn->sysctl_header);
 	kfree(table);
 }
 

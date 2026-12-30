@@ -21,7 +21,6 @@
 #include <net/netns/ipv6.h>
 #include <net/netns/nexthop.h>
 #include <net/netns/ieee802154_6lowpan.h>
-#include <net/netns/sctp.h>
 #include <net/netns/netfilter.h>
 #if defined(CONFIG_NF_CONNTRACK) || defined(CONFIG_NF_CONNTRACK_MODULE)
 #include <net/netns/conntrack.h>
@@ -29,7 +28,6 @@
 #if IS_ENABLED(CONFIG_NF_FLOW_TABLE)
 #include <net/netns/flow_table.h>
 #endif
-#include <net/netns/nftables.h>
 #include <net/netns/xfrm.h>
 #include <net/netns/mpls.h>
 #include <net/netns/can.h>
@@ -51,7 +49,6 @@ struct sock;
 struct ctl_table_header;
 struct net_generic;
 struct uevent_sock;
-struct netns_ipvs;
 struct bpf_prog;
 
 
@@ -138,16 +135,10 @@ struct net {
 #if IS_ENABLED(CONFIG_IEEE802154_6LOWPAN)
 	struct netns_ieee802154_lowpan	ieee802154_lowpan;
 #endif
-#if defined(CONFIG_IP_SCTP) || defined(CONFIG_IP_SCTP_MODULE)
-	struct netns_sctp	sctp;
-#endif
 #ifdef CONFIG_NETFILTER
 	struct netns_nf		nf;
 #if defined(CONFIG_NF_CONNTRACK) || defined(CONFIG_NF_CONNTRACK_MODULE)
 	struct netns_ct		ct;
-#endif
-#if defined(CONFIG_NF_TABLES) || defined(CONFIG_NF_TABLES_MODULE)
-	struct netns_nftables	nft;
 #endif
 #if IS_ENABLED(CONFIG_NF_FLOW_TABLE)
 	struct netns_ft ft;
@@ -168,9 +159,6 @@ struct net {
 
 	u64			net_cookie; /* written once */
 
-#if IS_ENABLED(CONFIG_IP_VS)
-	struct netns_ipvs	*ipvs;
-#endif
 #if IS_ENABLED(CONFIG_MPLS)
 	struct netns_mpls	mpls;
 #endif

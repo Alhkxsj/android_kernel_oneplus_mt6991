@@ -111,7 +111,7 @@ static int __vlan_vid_add(struct net_device *dev, struct net_bridge *br,
 	 */
 	err = br_switchdev_port_vlan_add(dev, v->vid, flags, false, extack);
 	if (err == -EOPNOTSUPP)
-		return vlan_vid_add(dev, br->vlan_proto, v->vid);
+		return vlan_vid_add(dev, br_priv(br)->vlan_proto, v->vid);
 	v->priv_flags |= BR_VLFLAG_ADDED_BY_SWITCHDEV;
 	return err;
 }
@@ -151,7 +151,7 @@ static int __vlan_vid_del(struct net_device *dev, struct net_bridge *br,
 	 */
 	err = br_switchdev_port_vlan_del(dev, v->vid);
 	if (!(v->priv_flags & BR_VLFLAG_ADDED_BY_SWITCHDEV))
-		vlan_vid_del(dev, br->vlan_proto, v->vid);
+		vlan_vid_del(dev, br_priv(br)->vlan_proto, v->vid);
 	return err == -EOPNOTSUPP ? 0 : err;
 }
 
@@ -547,7 +547,7 @@ static bool __allowed_ingress(const struct net_bridge *br,
 	 * HW accelerated vlan tag.
 	 */
 	if (unlikely(!skb_vlan_tag_present(skb) &&
-		     skb->protocol == br->vlan_proto)) {
+		     skb->protocol == br_priv(br)->vlan_proto)) {
 		skb = skb_vlan_untag(skb);
 		if (unlikely(!skb))
 			return false;
@@ -555,7 +555,7 @@ static bool __allowed_ingress(const struct net_bridge *br,
 
 	if (!br_vlan_get_tag(skb, vid)) {
 		/* Tagged frame */
-		if (skb->vlan_proto != br->vlan_proto) {
+		if (skb->vlan_proto != br_priv(br)->vlan_proto) {
 			/* Protocol-mismatch, empty out vlan_tci for new tag */
 			skb_push(skb, ETH_HLEN);
 			skb = vlan_insert_tag_set_proto(skb, skb->vlan_proto,
@@ -591,7 +591,7 @@ static bool __allowed_ingress(const struct net_bridge *br,
 		*vid = pvid;
 		if (likely(!tagged))
 			/* Untagged Frame. */
-			__vlan_hwaccel_put_tag(skb, br->vlan_proto, pvid);
+			__vlan_hwaccel_put_tag(skb, br_priv(br)->vlan_proto, pvid);
 		else
 			/* Priority-tagged Frame.
 			 * At this point, we know that skb->vlan_tci VID
@@ -690,7 +690,7 @@ bool br_should_learn(struct net_bridge_port *p, struct sk_buff *skb, u16 *vid)
 	if (!vg || !vg->num_vlans)
 		return false;
 
-	if (!br_vlan_get_tag(skb, vid) && skb->vlan_proto != br->vlan_proto)
+	if (!br_vlan_get_tag(skb, vid) && skb->vlan_proto != br_priv(br)->vlan_proto)
 		*vid = 0;
 
 	if (!*vid) {
@@ -842,7 +842,7 @@ void br_vlan_flush(struct net_bridge *br)
 
 	vg = br_vlan_group(br);
 	__vlan_flush(br, NULL, vg);
-	RCU_INIT_POINTER(br->vlgrp, NULL);
+	RCU_INIT_POINTER(br_priv(br)->vlgrp, NULL);
 	synchronize_rcu();
 	__vlan_group_free(vg);
 }
@@ -863,7 +863,7 @@ static void recalculate_group_addr(struct net_bridge *br)
 
 	spin_lock_bh(&br->lock);
 	if (!br_opt_get(br, BROPT_VLAN_ENABLED) ||
-	    br->vlan_proto == htons(ETH_P_8021Q)) {
+	    br_priv(br)->vlan_proto == htons(ETH_P_8021Q)) {
 		/* Bridge Group Address */
 		br->group_addr[5] = 0x00;
 	} else { /* vlan_enabled && ETH_P_8021AD */
@@ -877,7 +877,7 @@ static void recalculate_group_addr(struct net_bridge *br)
 void br_recalculate_fwd_mask(struct net_bridge *br)
 {
 	if (!br_opt_get(br, BROPT_VLAN_ENABLED) ||
-	    br->vlan_proto == htons(ETH_P_8021Q))
+	    br_priv(br)->vlan_proto == htons(ETH_P_8021Q))
 		br->group_fwd_mask_required = BR_GROUPFWD_DEFAULT;
 	else /* vlan_enabled && ETH_P_8021AD */
 		br->group_fwd_mask_required = BR_GROUPFWD_8021AD &
@@ -929,7 +929,7 @@ int br_vlan_get_proto(const struct net_device *dev, u16 *p_proto)
 {
 	struct net_bridge *br = netdev_priv(dev);
 
-	*p_proto = ntohs(br->vlan_proto);
+	*p_proto = ntohs(br_priv(br)->vlan_proto);
 
 	return 0;
 }
@@ -948,9 +948,9 @@ int __br_vlan_set_proto(struct net_bridge *br, __be16 proto,
 	struct net_bridge_port *p;
 	struct net_bridge_vlan *vlan;
 	struct net_bridge_vlan_group *vg;
-	__be16 oldproto = br->vlan_proto;
+	__be16 oldproto = br_priv(br)->vlan_proto;
 
-	if (br->vlan_proto == proto)
+	if (br_priv(br)->vlan_proto == proto)
 		return 0;
 
 	err = switchdev_port_attr_set(br->dev, &attr, extack);
@@ -969,7 +969,7 @@ int __br_vlan_set_proto(struct net_bridge *br, __be16 proto,
 		}
 	}
 
-	br->vlan_proto = proto;
+	br_priv(br)->vlan_proto = proto;
 
 	recalculate_group_addr(br);
 	br_recalculate_fwd_mask(br);
@@ -1073,7 +1073,7 @@ static bool vlan_default_pvid(struct net_bridge_vlan_group *vg, u16 vid)
 static void br_vlan_disable_default_pvid(struct net_bridge *br)
 {
 	struct net_bridge_port *p;
-	u16 pvid = br->default_pvid;
+	u16 pvid = br_priv(br)->default_pvid;
 
 	/* Disable default_pvid on all ports where it is still
 	 * configured.
@@ -1089,7 +1089,7 @@ static void br_vlan_disable_default_pvid(struct net_bridge *br)
 			br_vlan_notify(br, p, pvid, 0, RTM_DELVLAN);
 	}
 
-	br->default_pvid = 0;
+	br_priv(br)->default_pvid = 0;
 }
 
 int __br_vlan_set_default_pvid(struct net_bridge *br, u16 pvid,
@@ -1112,7 +1112,7 @@ int __br_vlan_set_default_pvid(struct net_bridge *br, u16 pvid,
 	if (!changed)
 		return -ENOMEM;
 
-	old_pvid = br->default_pvid;
+	old_pvid = br_priv(br)->default_pvid;
 
 	/* Update default_pvid config only if we do not conflict with
 	 * user configuration.
@@ -1157,7 +1157,7 @@ int __br_vlan_set_default_pvid(struct net_bridge *br, u16 pvid,
 		__set_bit(p->port_no, changed);
 	}
 
-	br->default_pvid = pvid;
+	br_priv(br)->default_pvid = pvid;
 
 out:
 	bitmap_free(changed);
@@ -1203,7 +1203,7 @@ int br_vlan_set_default_pvid(struct net_bridge *br, unsigned long val,
 	if (val >= VLAN_VID_MASK)
 		return -EINVAL;
 
-	if (pvid == br->default_pvid)
+	if (pvid == br_priv(br)->default_pvid)
 		goto out;
 
 	/* Only allow default pvid change when filtering is disabled */
@@ -1232,9 +1232,9 @@ int br_vlan_init(struct net_bridge *br)
 	if (ret)
 		goto err_tunnel_init;
 	INIT_LIST_HEAD(&vg->vlan_list);
-	br->vlan_proto = htons(ETH_P_8021Q);
-	br->default_pvid = 1;
-	rcu_assign_pointer(br->vlgrp, vg);
+	br_priv(br)->vlan_proto = htons(ETH_P_8021Q);
+	br_priv(br)->default_pvid = 1;
+	rcu_assign_pointer(br_priv(br)->vlgrp, vg);
 
 out:
 	return ret;
@@ -1273,23 +1273,23 @@ int nbp_vlan_init(struct net_bridge_port *p, struct netlink_ext_ack *extack)
 	if (ret)
 		goto err_tunnel_init;
 	INIT_LIST_HEAD(&vg->vlan_list);
-	rcu_assign_pointer(p->vlgrp, vg);
-	if (p->br->default_pvid) {
+	rcu_assign_pointer(nbp_priv(p)->vlgrp, vg);
+	if (br_priv(p->br)->default_pvid) {
 		bool changed;
 
-		ret = nbp_vlan_add(p, p->br->default_pvid,
+		ret = nbp_vlan_add(p, br_priv(p->br)->default_pvid,
 				   BRIDGE_VLAN_INFO_PVID |
 				   BRIDGE_VLAN_INFO_UNTAGGED,
 				   &changed, extack);
 		if (ret)
 			goto err_vlan_add;
-		br_vlan_notify(p->br, p, p->br->default_pvid, 0, RTM_NEWVLAN);
+		br_vlan_notify(p->br, p, br_priv(p->br)->default_pvid, 0, RTM_NEWVLAN);
 	}
 out:
 	return ret;
 
 err_vlan_add:
-	RCU_INIT_POINTER(p->vlgrp, NULL);
+	RCU_INIT_POINTER(nbp_priv(p)->vlgrp, NULL);
 	synchronize_rcu();
 	vlan_tunnel_deinit(vg);
 err_tunnel_init:
@@ -1373,7 +1373,7 @@ void nbp_vlan_flush(struct net_bridge_port *port)
 
 	vg = nbp_vlan_group(port);
 	__vlan_flush(port->br, port, vg);
-	RCU_INIT_POINTER(port->vlgrp, NULL);
+	RCU_INIT_POINTER(nbp_priv(port)->vlgrp, NULL);
 	synchronize_rcu();
 	__vlan_group_free(vg);
 }
@@ -1458,7 +1458,7 @@ void br_vlan_fill_forward_path_pvid(struct net_bridge *br,
 	vg = br_vlan_group(br);
 
 	if (idx >= 0 &&
-	    ctx->vlan[idx].proto == br->vlan_proto) {
+	    ctx->vlan[idx].proto == br_priv(br)->vlan_proto) {
 		vid = ctx->vlan[idx].id;
 	} else {
 		path->bridge.vlan_mode = DEV_PATH_BR_VLAN_TAG;
@@ -1466,7 +1466,7 @@ void br_vlan_fill_forward_path_pvid(struct net_bridge *br,
 	}
 
 	path->bridge.vlan_id = vid;
-	path->bridge.vlan_proto = br->vlan_proto;
+	path->bridge.vlan_proto = br_priv(br)->vlan_proto;
 }
 
 int br_vlan_fill_forward_path_mode(struct net_bridge *br,
@@ -1738,14 +1738,14 @@ int br_vlan_bridge_event(struct net_device *dev, unsigned long event, void *ptr)
 
 	switch (event) {
 	case NETDEV_REGISTER:
-		ret = br_vlan_add(br, br->default_pvid,
+		ret = br_vlan_add(br, br_priv(br)->default_pvid,
 				  BRIDGE_VLAN_INFO_PVID |
 				  BRIDGE_VLAN_INFO_UNTAGGED |
 				  BRIDGE_VLAN_INFO_BRENTRY, &changed, NULL);
 		vlcmd = RTM_NEWVLAN;
 		break;
 	case NETDEV_UNREGISTER:
-		changed = !br_vlan_delete(br, br->default_pvid);
+		changed = !br_vlan_delete(br, br_priv(br)->default_pvid);
 		vlcmd = RTM_DELVLAN;
 		break;
 	case NETDEV_CHANGEUPPER:
@@ -1761,7 +1761,7 @@ int br_vlan_bridge_event(struct net_device *dev, unsigned long event, void *ptr)
 		break;
 	}
 	if (changed)
-		br_vlan_notify(br, NULL, br->default_pvid, 0, vlcmd);
+		br_vlan_notify(br, NULL, br_priv(br)->default_pvid, 0, vlcmd);
 
 	return ret;
 }
