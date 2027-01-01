@@ -336,12 +336,13 @@ struct f2fs_inode {
 							 * [4,7] bits: reserved
 							 * [8,15] bits: compress level
 							 */
+			__le32 i_extra_end[0];	/* standard extra attributes */
 #ifdef CONFIG_F2FS_FS_DEDUP
 			__le32 i_inner_ino;     /* for layered inode */
 			__le32 i_dedup_flags;   /* dedup file attributes */
 			__le32 i_dedup_rsvd;    /* reserved for dedup */
 #endif
-			__le32 i_extra_end[0];	/* for attribute size calculation */
+			__le32 i_vendor_extra_end[0];	/* for attribute size calculation */
 		} __packed;
 		__le32 i_addr[DEF_ADDRS_PER_INODE];	/* Pointers to data blocks */
 	};

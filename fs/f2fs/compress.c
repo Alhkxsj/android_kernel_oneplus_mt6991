@@ -60,9 +60,6 @@ struct f2fs_compress_ops {
 	void (*destroy_decompress_ctx)(struct decompress_io_ctx *dic);
 	int (*decompress_pages)(struct decompress_io_ctx *dic);
 	bool (*is_level_valid)(int level);
-#ifdef CONFIG_F2FS_FS_COMPRESSION_FIXED_OUTPUT
-	int (*inplace_margin)(int decompressed_sz);
-#endif
 };
 
 static unsigned int offset_in_cluster(struct compress_ctx *cc, pgoff_t index)
@@ -165,6 +162,10 @@ int f2fs_init_compress_ctx(struct compress_ctx *cc)
 	if (cc->rpages)
 		return 0;
 
+	if (cc->cluster_size > MAX_BLKS_PER_CLUSTER &&
+	    f2fs_compress_layout(cc->inode) == COMPRESS_FIXED_OUTPUT)
+		return -EOPNOTSUPP;
+
 	cc->rpages = page_array_alloc(cc->inode, cc->cluster_size);
 	return cc->rpages ? 0 : -ENOMEM;
 }
@@ -177,9 +178,9 @@ void f2fs_destroy_compress_ctx(struct compress_ctx *cc, bool reuse)
 	cc->nr_cpages = 0;
 	cc->valid_nr_cpages = 0;
 #ifdef CONFIG_F2FS_FS_COMPRESSION_FIXED_OUTPUT
-	memset(cc->di, 0, sizeof(cc->di));
-	cc->rofs = 0;
-	cc->cofs = 0;
+	memset(f2fs_cc_ext(cc)->di, 0, sizeof(f2fs_cc_ext(cc)->di));
+	f2fs_cc_ext(cc)->rofs = 0;
+	f2fs_cc_ext(cc)->cofs = 0;
 #endif
 	if (!reuse)
 		cc->cluster_idx = NULL_CLUSTER;
@@ -311,21 +312,21 @@ static int lz4_compress_pages(struct compress_ctx *cc)
 		cc->clen = len;
 #ifdef CONFIG_F2FS_FS_COMPRESSION_FIXED_OUTPUT
 	} else {
-		int slen = (cc->nr_rpages << PAGE_SHIFT) - cc->rofs;
-		void *src = cc->rbuf + cc->rofs;
-		void *dst = (void *)cc->cbuf + cc->cofs;
+		int slen = (cc->nr_rpages << PAGE_SHIFT) - f2fs_cc_ext(cc)->rofs;
+		void *src = cc->rbuf + f2fs_cc_ext(cc)->rofs;
+		void *dst = (void *)cc->cbuf + f2fs_cc_ext(cc)->cofs;
 		int dlen;
 
 		dlen = LZ4_compress_destSize(src, dst, &slen, PAGE_SIZE, cc->private);
 		if (!dlen)
 			return -EAGAIN;
 
-		if (dlen != PAGE_SIZE && cc->rofs + slen != cc->nr_rpages << PAGE_SHIFT) {
+		if (dlen != PAGE_SIZE && f2fs_cc_ext(cc)->rofs + slen != cc->nr_rpages << PAGE_SHIFT) {
 			dlen = round_up(dlen, PAGE_SIZE);
 		}
 
-		cc->rofs += slen;
-		cc->cofs += dlen;
+		f2fs_cc_ext(cc)->rofs += slen;
+		f2fs_cc_ext(cc)->cofs += dlen;
 #endif
 	}
 
@@ -346,8 +347,8 @@ static int lz4_decompress_pages(struct decompress_io_ctx *dic)
 						dic->clen, dic->rlen);
 #ifdef CONFIG_F2FS_FS_COMPRESSION_FIXED_OUTPUT
 	} else {
-		uint8_t *dst = (uint8_t *)dic->rbuf + dic->rofs;
-		const uint8_t *src = (uint8_t *)dic->cbuf + dic->cofs;
+		uint8_t *dst = (uint8_t *)dic->rbuf + f2fs_dic_ext(dic)->rofs;
+		const uint8_t *src = (uint8_t *)dic->cbuf + f2fs_dic_ext(dic)->cofs;
 		uint8_t *dstptr = dst;
 		const uint8_t *srcptr = src;
 
@@ -360,7 +361,7 @@ static int lz4_decompress_pages(struct decompress_io_ctx *dic)
 
 			ret = lz4_decompress_asm(&dstptr, dst, dst + dic->rlen - LZ4_FAST_MARGIN,
 						  &srcptr, src + dic->clen - LZ4_FAST_MARGIN,
-						  !!dic->inplace_io[dic->current_blk]);
+						  !!f2fs_dic_ext(dic)->inplace_io[f2fs_dic_ext(dic)->current_blk]);
 			if (ret) {
 				printk_ratelimited("%sF2FS-fs (%s): lz4 decompress accel failed, ret:%d\n",
 					KERN_ERR, F2FS_I_SB(dic->inode)->sb->s_id, ret);
@@ -414,9 +415,6 @@ static const struct f2fs_compress_ops f2fs_lz4_ops = {
 	.compress_pages		= lz4_compress_pages,
 	.decompress_pages	= lz4_decompress_pages,
 	.is_level_valid		= lz4_is_level_valid,
-#ifdef CONFIG_F2FS_FS_COMPRESSION_FIXED_OUTPUT
-	.inplace_margin		= lz4_inplace_margin,
-#endif
 };
 #endif
 
@@ -616,6 +614,17 @@ static const struct f2fs_compress_ops f2fs_lzorle_ops = {
 	.decompress_pages	= lzo_decompress_pages,
 };
 #endif
+#endif
+
+#ifdef CONFIG_F2FS_FS_COMPRESSION_FIXED_OUTPUT
+static int inplace_margin(const struct f2fs_compress_ops *ops, int len)
+{
+#ifdef CONFIG_F2FS_FS_LZ4
+	if (ops == &f2fs_lz4_ops)
+		return lz4_inplace_margin(len);
+#endif
+	return INT_MAX;
+}
 #endif
 
 static const struct f2fs_compress_ops *f2fs_cops[COMPRESS_MAX] = {
@@ -926,7 +935,7 @@ static int f2fs_fixed_output_compress_pages(struct compress_ctx *cc)
 		if (ret)
 			goto out;
 	}
-	di = cc->di;
+	di = f2fs_cc_ext(cc)->di;
 
 	max_len = COMPRESS_HEADER_SIZE + cc->clen;
 	cc->nr_cpages = DIV_ROUND_UP(max_len, PAGE_SIZE);
@@ -964,9 +973,9 @@ static int f2fs_fixed_output_compress_pages(struct compress_ctx *cc)
 		goto out_vunmap_rbuf;
 	}
 
-	while (cc->rofs < rbuf_size) {
-		int prev_src_ofs = cc->rofs;
-		int prev_dst_ofs = cc->cofs;
+	while (f2fs_cc_ext(cc)->rofs < rbuf_size) {
+		int prev_src_ofs = f2fs_cc_ext(cc)->rofs;
+		int prev_dst_ofs = f2fs_cc_ext(cc)->cofs;
 		int src_len, dst_len;
 		int dist0 = 0; /* distance from first page */
 		int curofs = 0;
@@ -983,8 +992,8 @@ static int f2fs_fixed_output_compress_pages(struct compress_ctx *cc)
 			dst_len = src_len;
 			memcpy((void *)cc->cbuf + prev_dst_ofs,
 			       cc->rbuf + prev_src_ofs, src_len);
-			cc->cofs = prev_dst_ofs + dst_len;
-			cc->rofs = prev_src_ofs + src_len;
+			f2fs_cc_ext(cc)->cofs = prev_dst_ofs + dst_len;
+			f2fs_cc_ext(cc)->rofs = prev_src_ofs + src_len;
 			is_compress = 0;
 			goto skip_compress;
 		}
@@ -993,11 +1002,11 @@ static int f2fs_fixed_output_compress_pages(struct compress_ctx *cc)
 		if (ret)
 			goto out_vunmap_cbuf;
 
-		src_len = cc->rofs - prev_src_ofs;
-		dst_len = cc->cofs - prev_dst_ofs;
+		src_len = f2fs_cc_ext(cc)->rofs - prev_src_ofs;
+		dst_len = f2fs_cc_ext(cc)->cofs - prev_dst_ofs;
 
-		if (dst_len < PAGE_SIZE && cops->inplace_margin &&
-		    (PAGE_SIZE - dst_len) >= cops->inplace_margin(src_len)) {
+		if (dst_len < PAGE_SIZE &&
+		    (PAGE_SIZE - dst_len) >= inplace_margin(cops, src_len)) {
 			void *last_page_start = (void *)cc->cbuf + prev_dst_ofs;
 			void *last_page_end = last_page_start + PAGE_SIZE;
 			/*
@@ -1014,8 +1023,8 @@ static int f2fs_fixed_output_compress_pages(struct compress_ctx *cc)
 			/* bad compression ratio, keep it uncompresed */
 			memcpy((void *)cc->cbuf + prev_dst_ofs,
 			       cc->rbuf + prev_src_ofs, PAGE_SIZE);
-			cc->cofs = prev_dst_ofs + PAGE_SIZE;
-			cc->rofs = prev_src_ofs + PAGE_SIZE;
+			f2fs_cc_ext(cc)->cofs = prev_dst_ofs + PAGE_SIZE;
+			f2fs_cc_ext(cc)->rofs = prev_src_ofs + PAGE_SIZE;
 			src_len = PAGE_SIZE;
 			dst_len = PAGE_SIZE;
 			is_compress = 0;
@@ -1024,7 +1033,7 @@ static int f2fs_fixed_output_compress_pages(struct compress_ctx *cc)
 skip_compress:
 		/* update decompress index */
 		do {
-			f2fs_bug_on(sbi, (di - cc->di) >= cc->cluster_size);
+			f2fs_bug_on(sbi, (di - f2fs_cc_ext(cc)->di) >= cc->cluster_size);
 			di->is_valid = 1;
 			di->is_compress = is_compress;
 			di->blkidx = blkidx;
@@ -1052,7 +1061,7 @@ skip_compress:
 
 		blkidx++;
 	}
-	cc->clen = cc->cofs;
+	cc->clen = f2fs_cc_ext(cc)->cofs;
 
 	max_len = PAGE_SIZE * (cc->cluster_size - 1);
 
@@ -1251,10 +1260,10 @@ static int f2fs_fixed_output_decompress_cluster(struct decompress_io_ctx *dic,
 		 * get the last di which will be decompressed in rpage
 		 */
 		for (i = 0; i < dic->cluster_size; i++) {
-			if (dic->di[i].is_valid == 0)
+			if (f2fs_dic_ext(dic)->di[i].is_valid == 0)
 				/* the left di should be all not valid */
 				break;
-			if (dic->di[i].blkidx != blkidx)
+			if (f2fs_dic_ext(dic)->di[i].blkidx != blkidx)
 				continue;
 			if (lstart == -1)
 				lstart = i;
@@ -1263,7 +1272,7 @@ static int f2fs_fixed_output_decompress_cluster(struct decompress_io_ctx *dic,
 				lend = lstart + count;
 		}
 
-		/*fix coverity error: Out-of-bounds read array dic->di*/
+		/*fix coverity error: Out-of-bounds read array f2fs_dic_ext(dic)->di*/
 		if(lstart >= dic->cluster_size) {
 			f2fs_bug_on(sbi, 1);
 			return -EIO;
@@ -1273,12 +1282,12 @@ static int f2fs_fixed_output_decompress_cluster(struct decompress_io_ctx *dic,
 		 * could be invalid
 		 */
 		f2fs_bug_on(sbi, lstart + count < dic->cluster_size &&
-				dic->di[lstart + count].first_page != 1);
+				f2fs_dic_ext(dic)->di[lstart + count].first_page != 1);
 
 		last = lstart + count;
 		/* if next is cross_page, we need one more rpage to save decompressed data at the tail */
-		if (last < dic->cluster_size && dic->di[last].cross_block) {
-			end_ofs = PAGE_SIZE - dic->di[last].ofs;
+		if (last < dic->cluster_size && f2fs_dic_ext(dic)->di[last].cross_block) {
+			end_ofs = PAGE_SIZE - f2fs_dic_ext(dic)->di[last].ofs;
 			count++;
 			if (dic->rpages[last])
 				lend = lstart + count;
@@ -1314,24 +1323,24 @@ static int f2fs_fixed_output_decompress_cluster(struct decompress_io_ctx *dic,
 			ret = -ENOMEM;
 			goto out_destroy;
 		}
-		dic->rofs = 0;
+		f2fs_dic_ext(dic)->rofs = 0;
 
-		if (dic->di[lstart].cross_block)
-			dic->rofs = dic->di[lstart].ofs;
+		if (f2fs_dic_ext(dic)->di[lstart].cross_block)
+			f2fs_dic_ext(dic)->rofs = f2fs_dic_ext(dic)->di[lstart].ofs;
 
-		dic->rlen = (count << PAGE_SHIFT) - dic->rofs - end_ofs;
+		dic->rlen = (count << PAGE_SHIFT) - f2fs_dic_ext(dic)->rofs - end_ofs;
 
 		dic->cbuf = kmap_atomic(dic->cpages[blkidx]);
-		dic->cofs = 0;
+		f2fs_dic_ext(dic)->cofs = 0;
 
 		/* calculate margin length */
-		if (dic->di[lstart].is_compress) {
+		if (f2fs_dic_ext(dic)->di[lstart].is_compress) {
 			for (i = 0; i < PAGE_SIZE; i++) {
 				if (((u8 *)dic->cbuf)[i])
 					break;
-				dic->cofs++;
+				f2fs_dic_ext(dic)->cofs++;
 			}
-			dic->clen = PAGE_SIZE - dic->cofs;
+			dic->clen = PAGE_SIZE - f2fs_dic_ext(dic)->cofs;
 		} else {
 			dic->clen = PAGE_SIZE;
 		}
@@ -1342,19 +1351,19 @@ static int f2fs_fixed_output_decompress_cluster(struct decompress_io_ctx *dic,
 		 * free space of first-page to store compressed data to avoid
 		 * overlapping durint compression.
 		 */
-		if (dic->inplace_io[blkidx] &&
-		    end_ofs < cops->inplace_margin(dic->rlen)) {
+		if (f2fs_dic_ext(dic)->inplace_io[blkidx] &&
+		    end_ofs < inplace_margin(cops, dic->rlen)) {
 			unmap_addr = dic->cbuf;
 			dic->cbuf = copy_inplace_data(unmap_addr);
 			kunmap_atomic(unmap_addr);
 			copied = true;
 		}
 
-		if (!dic->di[lstart].is_compress) {
-			memcpy(dic->rbuf + dic->rofs, dic->cbuf + dic->cofs, dic->rlen);
+		if (!f2fs_dic_ext(dic)->di[lstart].is_compress) {
+			memcpy(dic->rbuf + f2fs_dic_ext(dic)->rofs, dic->cbuf + f2fs_dic_ext(dic)->cofs, dic->rlen);
 			ret = 0;
 		} else {
-			dic->current_blk = blkidx;
+			f2fs_dic_ext(dic)->current_blk = blkidx;
 			ret = cops->decompress_pages(dic);
 		}
 
@@ -1752,6 +1761,7 @@ retry:
 		f2fs_compress_ctx_add_page(cc, page_folio(page));
 
 		if (!PageUptodate(page)) {
+			f2fs_handle_page_eio(sbi, page_folio(page), DATA);
 release_and_retry:
 			f2fs_put_rpages(cc);
 			f2fs_unlock_rpages(cc, i + 1);
@@ -1777,36 +1787,36 @@ out:
 int f2fs_prepare_compress_overwrite(struct inode *inode,
 		struct page **pagep, pgoff_t index, void **fsdata)
 {
-	struct compress_ctx cc = {
+	struct f2fs_compress_storage cc = { .ctx = {
 		.inode = inode,
 		.log_cluster_size = F2FS_I(inode)->i_log_cluster_size,
 		.cluster_size = F2FS_I(inode)->i_cluster_size,
 		.cluster_idx = index >> F2FS_I(inode)->i_log_cluster_size,
 		.rpages = NULL,
 		.nr_rpages = 0,
-	};
+	} };
 
-	return prepare_compress_overwrite(&cc, pagep, index, fsdata);
+	return prepare_compress_overwrite(&cc.ctx, pagep, index, fsdata);
 }
 
 bool f2fs_compress_write_end(struct inode *inode, void *fsdata,
 					pgoff_t index, unsigned copied)
 
 {
-	struct compress_ctx cc = {
+	struct f2fs_compress_storage cc = { .ctx = {
 		.inode = inode,
 		.log_cluster_size = F2FS_I(inode)->i_log_cluster_size,
 		.cluster_size = F2FS_I(inode)->i_cluster_size,
 		.rpages = fsdata,
-	};
-	struct folio *folio = page_folio(cc.rpages[0]);
+	} };
+	struct folio *folio = page_folio(cc.ctx.rpages[0]);
 	bool first_index = (index == folio->index);
 
 	if (copied)
-		set_cluster_dirty(&cc);
+		set_cluster_dirty(&cc.ctx);
 
-	f2fs_put_rpages_wbc(&cc, NULL, false, 1);
-	f2fs_destroy_compress_ctx(&cc, false);
+	f2fs_put_rpages_wbc(&cc.ctx, NULL, false, 1);
+	f2fs_destroy_compress_ctx(&cc.ctx, false);
 
 	return first_index;
 }
@@ -1820,6 +1830,7 @@ int f2fs_truncate_partial_cluster(struct inode *inode, u64 from, bool lock)
 							log_cluster_size;
 	int err;
 
+repeat:
 	err = f2fs_is_compressed_cluster(inode, start_idx);
 	if (err < 0)
 		return err;
@@ -1831,12 +1842,11 @@ int f2fs_truncate_partial_cluster(struct inode *inode, u64 from, bool lock)
 	/* truncate compressed cluster */
 	err = f2fs_prepare_compress_overwrite(inode, &pagep,
 						start_idx, &fsdata);
-
-	/* should not be a normal cluster */
-	f2fs_bug_on(F2FS_I_SB(inode), err == 0);
-
-	if (err <= 0)
+	if (err < 0)
 		return err;
+	else if (err == 0)
+		/* the cluster became non-compressed one due to race case */
+		goto repeat;
 
 	if (err > 0) {
 		struct page **rpages = fsdata;
@@ -2021,8 +2031,8 @@ unlock_continue:
 #ifdef CONFIG_F2FS_FS_COMPRESSION_FIXED_OUTPUT
 		if (f2fs_compress_layout(inode) == COMPRESS_FIXED_OUTPUT) {
 			__le32 *addr = decompress_index_addr(inode, dn.node_page);
-			if (cc->di[i].is_valid) {
-				decompress_index_t val = serialize_decompress_index(&cc->di[i]);
+			if (f2fs_cc_ext(cc)->di[i].is_valid) {
+				decompress_index_t val = serialize_decompress_index(&f2fs_cc_ext(cc)->di[i]);
 				addr[dn.ofs_in_node] = cpu_to_le32(val);
 			} else {
 				addr[dn.ofs_in_node] = cpu_to_le32(0);
@@ -2317,6 +2327,17 @@ struct decompress_io_ctx *f2fs_alloc_dic(struct compress_ctx *cc)
 	if (!dic)
 		return ERR_PTR(-ENOMEM);
 
+	if (cc->cluster_size > MAX_BLKS_PER_CLUSTER) {
+		dic->rpages = page_array_alloc(cc->inode, 3 * cc->cluster_size);
+		if (!dic->rpages) {
+			kmem_cache_free(dic_entry_slab, dic);
+			return ERR_PTR(-ENOMEM);
+		}
+	} else {
+		dic->rpages = f2fs_dic_ext(dic)->pages;
+	}
+	dic->cpages = dic->rpages + cc->cluster_size;
+	dic->tpages = dic->cpages + cc->cluster_size;
 	dic->magic = F2FS_COMPRESSED_PAGE_MAGIC;
 	dic->inode = cc->inode;
 	dic->cluster_idx = cc->cluster_idx;
@@ -2354,7 +2375,7 @@ struct decompress_io_ctx *f2fs_alloc_dic(struct compress_ctx *cc)
 		int cnt = 0;
 
 		for (i = 0; i < dic->cluster_size; i++)
-			dic->di[i] = cc->di[i];
+			f2fs_dic_ext(dic)->di[i] = f2fs_cc_ext(cc)->di[i];
 
 		/*
 		 * One cpage could be decomrpessed into several continous
@@ -2400,7 +2421,7 @@ struct decompress_io_ctx *f2fs_alloc_dic(struct compress_ctx *cc)
 				continue;
 			}
 
-			blkidx = dic->di[i].blkidx;
+			blkidx = f2fs_dic_ext(dic)->di[i].blkidx;
 			if (prev_blkidx == -1) {
 				prev_blkidx = blkidx;
 				/*
@@ -2410,7 +2431,7 @@ struct decompress_io_ctx *f2fs_alloc_dic(struct compress_ctx *cc)
 				 * cross-block, we have to read the previous
 				 * cpage
 				 */
-				if (dic->di[i].cross_block) {
+				if (f2fs_dic_ext(dic)->di[i].cross_block) {
 					prev_blkidx--;
 					f2fs_bug_on(sbi, i == 0);
 				}
@@ -2440,10 +2461,10 @@ struct decompress_io_ctx *f2fs_alloc_dic(struct compress_ctx *cc)
 			}
 
 			/* If di[i] is cross_blocks, di[i-1] must exist */
-			if (dic->di[i].cross_block && dic->di[i-1].is_compress) {
+			if (f2fs_dic_ext(dic)->di[i].cross_block && f2fs_dic_ext(dic)->di[i-1].is_compress) {
 				page = dic->rpages[i];
 				f2fs_bug_on(sbi, PagePrivate(page));
-				dic->inplace_io[prev_blkidx] = 1;
+				f2fs_dic_ext(dic)->inplace_io[prev_blkidx] = 1;
 				f2fs_set_compressed_page(page, cc->inode,
 						start_idx + prev_blkidx + 1, dic);
 			} else {
@@ -2509,7 +2530,7 @@ static void f2fs_free_dic(struct decompress_io_ctx *dic,
 
 		cpage = dic->cpages[i];
 #ifdef CONFIG_F2FS_FS_COMPRESSION_FIXED_OUTPUT
-		if (dic->inplace_io[i]) {
+		if (i < MAX_BLKS_PER_CLUSTER && f2fs_dic_ext(dic)->inplace_io[i]) {
 			detach_page_private(cpage);
 			unlock_page(cpage);
 		} else {
@@ -2520,6 +2541,8 @@ static void f2fs_free_dic(struct decompress_io_ctx *dic,
 #endif
 	}
 
+	if (dic->cluster_size > MAX_BLKS_PER_CLUSTER)
+		page_array_free(dic->inode, dic->rpages, 3 * dic->cluster_size);
 	kmem_cache_free(dic_entry_slab, dic);
 }
 
@@ -2882,7 +2905,7 @@ int __init f2fs_init_compress_cache(void)
 	if (!cic_entry_slab)
 		goto free_pcpubuf;
 	dic_entry_slab = f2fs_kmem_cache_create("f2fs_dic_entry",
-					sizeof(struct decompress_io_ctx));
+					sizeof(struct f2fs_dic_storage));
 	if (!dic_entry_slab)
 		goto free_cic;
 	return 0;

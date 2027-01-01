@@ -280,7 +280,7 @@ static struct inode *f2fs_new_inode(struct mnt_idmap *idmap,
 
 	if (f2fs_sb_has_extra_attr(sbi)) {
 		set_inode_flag(inode, FI_EXTRA_ATTR);
-		if (sbi->oplus_feats & OPLUS_FEAT_DEDUP)
+		if (f2fs_sb_ext(sbi)->oplus_feats & OPLUS_FEAT_DEDUP)
 			fi->i_extra_isize = F2FS_TOTAL_EXTRA_ATTR_SIZE;
 		else
 			fi->i_extra_isize = F2FS_LEGACY_EXTRA_ATTR_SIZE;

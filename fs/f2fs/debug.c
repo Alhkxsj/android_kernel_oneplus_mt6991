@@ -307,8 +307,8 @@ static void update_mem_info(struct f2fs_sb_info *sbi)
 	si->base_mem = sizeof(struct f2fs_stat_info);
 
 	/* build superblock */
-	si->base_mem += sizeof(struct f2fs_sb_info) + sbi->sb->s_blocksize;
-	si->base_mem += 2 * sizeof(struct f2fs_inode_info);
+	si->base_mem += sizeof(struct f2fs_sb_alloc) + sbi->sb->s_blocksize;
+	si->base_mem += 2 * sizeof(struct f2fs_inode_alloc);
 	si->base_mem += sizeof(*sbi->ckpt);
 
 	/* build sm */

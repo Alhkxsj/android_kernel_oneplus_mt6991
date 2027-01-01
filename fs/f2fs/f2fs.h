@@ -226,11 +226,11 @@ struct f2fs_mount_info {
 	unsigned char compress_ext_cnt;		/* extension count */
 	unsigned char nocompress_ext_cnt;		/* nocompress extension count */
 	int compress_mode;			/* compression mode */
+	unsigned char extensions[COMPRESS_EXT_NUM][F2FS_EXTENSION_LEN];	/* extensions */
+	unsigned char noextensions[COMPRESS_EXT_NUM][F2FS_EXTENSION_LEN]; /* extensions */
 #ifdef CONFIG_F2FS_FS_COMPRESSION_FIXED_OUTPUT
 	unsigned char compress_layout;		/* compression layout */
 #endif
-	unsigned char extensions[COMPRESS_EXT_NUM][F2FS_EXTENSION_LEN];	/* extensions */
-	unsigned char noextensions[COMPRESS_EXT_NUM][F2FS_EXTENSION_LEN]; /* extensions */
 };
 
 #define F2FS_FEATURE_ENCRYPT			0x00000001
@@ -850,6 +850,7 @@ enum {
 	FI_ATOMIC_DIRTIED,	/* indicate atomic file is dirtied */
 	FI_ATOMIC_REPLACE,	/* indicate atomic replace */
 	FI_OPENED_FILE,		/* indicate file has been opened */
+	FI_DONATE_FINISHED,	/* indicate page donation of file has been finished */
 #ifdef CONFIG_F2FS_FS_DEDUP
 	/* use for dedup */
 	FI_DEDUPED,
@@ -860,7 +861,6 @@ enum {
 	FI_META_UN_MODIFY,
 	FI_DATA_UN_MODIFY,
 #endif
-	FI_DONATE_FINISHED,	/* indicate page donation of file has been finished */
 	FI_MAX,			/* max flag, never be used */
 };
 
@@ -932,7 +932,11 @@ struct f2fs_inode_info {
 
 	unsigned int atomic_write_cnt;
 	loff_t original_i_size;		/* original i_size before atomic write */
+};
 
+/* Keep the Android-visible inode first in the slab allocation. */
+struct f2fs_inode_alloc {
+	struct f2fs_inode_info info;
 #ifdef CONFIG_F2FS_FS_DEDUP
 	struct inode *inner_inode;
 	atomic_t inflight_read_io;
@@ -940,6 +944,11 @@ struct f2fs_inode_info {
 	unsigned long long dedup_cp_ver;
 #endif
 };
+
+static inline struct f2fs_inode_alloc *f2fs_inode_ext(struct f2fs_inode_info *fi)
+{
+	return container_of(fi, struct f2fs_inode_alloc, info);
+}
 
 static inline void get_read_extent_info(struct extent_info *ext,
 					struct f2fs_extent *i_ext)
@@ -1692,14 +1701,24 @@ struct compress_ctx {
 	struct compress_data *cbuf;	/* virtual mapped address on cpages */
 	size_t rlen;			/* valid data length in rbuf */
 	size_t clen;			/* valid data length in cbuf */
+	void *private;			/* payload buffer for specified compression algorithm */
+	void *private2;			/* extra payload buffer */
+};
+
+/* Stack storage for the base context and fixed-output metadata. */
+struct f2fs_compress_storage {
+	struct compress_ctx ctx;
 #ifdef CONFIG_F2FS_FS_COMPRESSION_FIXED_OUTPUT
 	struct decompress_index di[MAX_BLKS_PER_CLUSTER];
 	unsigned int rofs;		/* offset in rbuf */
 	unsigned int cofs;		/* offset in cbuf */
 #endif
-	void *private;			/* payload buffer for specified compression algorithm */
-	void *private2;			/* extra payload buffer */
 };
+
+static inline struct f2fs_compress_storage *f2fs_cc_ext(struct compress_ctx *cc)
+{
+	return container_of(cc, struct f2fs_compress_storage, ctx);
+}
 
 /* compress context for write IO path */
 struct compress_io_ctx {
@@ -1717,19 +1736,15 @@ struct decompress_io_ctx {
 	pgoff_t cluster_idx;		/* cluster index number */
 	unsigned int cluster_size;	/* page count in cluster */
 	unsigned int log_cluster_size;	/* log of cluster size */
-	struct page *rpages[MAX_BLKS_PER_CLUSTER];		/* pages store raw data in cluster */
+	struct page **rpages;		/* pages store raw data in cluster */
 	unsigned int nr_rpages;		/* total page number in rpages */
-	struct page *cpages[MAX_BLKS_PER_CLUSTER];		/* pages store compressed data in cluster */
+	struct page **cpages;		/* pages store compressed data in cluster */
 	unsigned int nr_cpages;		/* total page number in cpages */
-	struct page *tpages[MAX_BLKS_PER_CLUSTER];		/* temp pages to pad holes in cluster */
+	struct page **tpages;		/* temp pages to pad holes in cluster */
 	void *rbuf;			/* virtual mapped address on rpages */
 	struct compress_data *cbuf;	/* virtual mapped address on cpages */
 	size_t rlen;			/* valid data length in rbuf */
 	size_t clen;			/* valid data length in cbuf */
-#ifdef CONFIG_F2FS_FS_COMPRESSION_FIXED_OUTPUT
-	unsigned int rofs;
-	unsigned int cofs;
-#endif
 	/*
 	 * The number of compressed pages remaining to be read in this cluster.
 	 * This is initially nr_cpages.  It is decremented by 1 each time a page
@@ -1761,13 +1776,25 @@ struct decompress_io_ctx {
 	void *private2;			/* extra payload buffer */
 	struct work_struct verity_work;	/* work to verify the decompressed pages */
 	struct work_struct free_work;	/* work for late free this structure itself */
+};
 
+/* Keep small clusters in the same allocation as the I/O context. */
+struct f2fs_dic_storage {
+	struct decompress_io_ctx ctx;
+	struct page *pages[3 * MAX_BLKS_PER_CLUSTER];
 #ifdef CONFIG_F2FS_FS_COMPRESSION_FIXED_OUTPUT
+	unsigned int rofs;
+	unsigned int cofs;
 	int current_blk;
 	struct decompress_index di[MAX_BLKS_PER_CLUSTER];
 	char inplace_io[MAX_BLKS_PER_CLUSTER];
 #endif
 };
+
+static inline struct f2fs_dic_storage *f2fs_dic_ext(struct decompress_io_ctx *dic)
+{
+	return container_of(dic, struct f2fs_dic_storage, ctx);
+}
 
 #define NULL_CLUSTER			((unsigned int)(~0))
 #define MIN_COMPRESS_LOG_SIZE		2
@@ -2057,9 +2084,18 @@ struct f2fs_sb_info {
 	spinlock_t iostat_lat_lock;
 	struct iostat_lat_info *iostat_io_lat;
 #endif
+};
 
+/* Private mount state shares the lifetime of its superblock. */
+struct f2fs_sb_alloc {
+	struct f2fs_sb_info info;
 	unsigned int oplus_feats;
 };
+
+static inline struct f2fs_sb_alloc *f2fs_sb_ext(struct f2fs_sb_info *sbi)
+{
+	return container_of(sbi, struct f2fs_sb_alloc, info);
+}
 
 /* Definitions to access f2fs_sb_info */
 #define SEGS_TO_BLKS(sbi, segs)					\
@@ -3745,7 +3781,7 @@ static inline struct inode *get_inner_inode(struct inode *inode)
 
 	f2fs_down_read(&F2FS_I(inode)->i_sem);
 	if (f2fs_is_outer_inode(inode))
-		inner = igrab(F2FS_I(inode)->inner_inode);
+		inner = igrab(f2fs_inode_ext(F2FS_I(inode))->inner_inode);
 	f2fs_up_read(&F2FS_I(inode)->i_sem);
 	return inner;
 }
@@ -3770,22 +3806,22 @@ static inline void inode_dec_read_io(struct inode *inode)
 {
 	struct f2fs_inode_info *fi = F2FS_I(inode);
 
-	if (atomic_read(&fi->inflight_read_io) == 0) {
+	if (atomic_read(&f2fs_inode_ext(fi)->inflight_read_io) == 0) {
 		f2fs_err(F2FS_I_SB(inode),
 			"F2FS-fs: inode [%lu] inflight_read_io refcount may leak",
 			inode->i_ino);
-		wake_up_all(&fi->dedup_wq);
+		wake_up_all(&f2fs_inode_ext(fi)->dedup_wq);
 		return;
 	}
 
-	if (atomic_dec_and_test(&fi->inflight_read_io) &&
-			wq_has_sleeper(&fi->dedup_wq))
-		wake_up_all(&fi->dedup_wq);
+	if (atomic_dec_and_test(&f2fs_inode_ext(fi)->inflight_read_io) &&
+			wq_has_sleeper(&f2fs_inode_ext(fi)->dedup_wq))
+		wake_up_all(&f2fs_inode_ext(fi)->dedup_wq);
 }
 
 static inline void inode_inc_read_io(struct inode *inode)
 {
-	atomic_inc(&F2FS_I(inode)->inflight_read_io);
+	atomic_inc(&f2fs_inode_ext(F2FS_I(inode))->inflight_read_io);
 }
 
 #ifdef CONFIG_F2FS_CHECK_FS
@@ -3933,7 +3969,7 @@ static inline int get_inline_xattr_addrs(struct inode *inode)
 #define F2FS_MIN_EXTRA_ATTR_SIZE		(sizeof(__le32))
 
 #define F2FS_TOTAL_EXTRA_ATTR_SIZE			\
-	(offsetof(struct f2fs_inode, i_extra_end) -	\
+	(offsetof(struct f2fs_inode, i_vendor_extra_end) -	\
 	offsetof(struct f2fs_inode, i_extra_isize))
 #define F2FS_LEGACY_EXTRA_ATTR_SIZE			\
 	(offsetof(struct f2fs_inode, i_compress_flag) -	\
@@ -4334,6 +4370,7 @@ void f2fs_submit_merged_write_cond(struct f2fs_sb_info *sbi,
 				nid_t ino, enum page_type type);
 void f2fs_submit_merged_ipu_write(struct f2fs_sb_info *sbi,
 					struct bio **bio, struct page *page);
+void f2fs_submit_all_merged_ipu_writes(struct f2fs_sb_info *sbi);
 void f2fs_flush_merged_writes(struct f2fs_sb_info *sbi);
 int f2fs_submit_page_bio(struct f2fs_io_info *fio);
 int f2fs_merge_page_bio(struct f2fs_io_info *fio);
@@ -5018,7 +5055,7 @@ bool compress_dedup_enabled(void);
 static inline bool f2fs_sb_has_compression(struct f2fs_sb_info *sbi)
 {
 	return F2FS_HAS_FEATURE(sbi, F2FS_FEATURE_COMPRESSION) &&
-		(sbi->oplus_feats & OPLUS_FEAT_COMPR) &&
+		(f2fs_sb_ext(sbi)->oplus_feats & OPLUS_FEAT_COMPR) &&
 		compress_dedup_enabled();
 }
 #endif
@@ -5027,7 +5064,7 @@ F2FS_FEATURE_FUNCS(readonly, RO);
 static inline bool f2fs_sb_has_dedup(struct f2fs_sb_info *sbi)
 {
 	return F2FS_HAS_FEATURE(sbi, F2FS_FEATURE_DEDUP) &&
-		(sbi->oplus_feats & OPLUS_FEAT_DEDUP) &&
+		(f2fs_sb_ext(sbi)->oplus_feats & OPLUS_FEAT_DEDUP) &&
 		compress_dedup_enabled();
 }
 #endif

@@ -449,7 +449,7 @@ static int init_inner_inode(struct inode *inode)
 		return PTR_ERR(inner);
 	}
 
-	fi->inner_inode = inner;
+	f2fs_inode_ext(fi)->inner_inode = inner;
 	f2fs_put_page(node_page, 1);
 	return 0;
 }
@@ -813,7 +813,7 @@ void f2fs_update_inode(struct inode *inode, struct page *node_page)
 				i_dedup_flags)) {
 			set_raw_dedup_flags(inode, ri);
 
-			inner = F2FS_I(inode)->inner_inode;
+			inner = f2fs_inode_ext(F2FS_I(inode))->inner_inode;
 			if (inner)
 				ri->i_inner_ino = cpu_to_le32(inner->i_ino);
 			else
@@ -1039,8 +1039,8 @@ retry:
 		sb_end_intwrite(inode->i_sb);
 no_delete:
 #ifdef CONFIG_F2FS_FS_DEDUP
-	if (F2FS_I(inode)->inner_inode)
-		iput(F2FS_I(inode)->inner_inode);
+	if (f2fs_inode_ext(F2FS_I(inode))->inner_inode)
+		iput(f2fs_inode_ext(F2FS_I(inode))->inner_inode);
 #endif
 	dquot_drop(inode);
 

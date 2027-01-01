@@ -59,14 +59,14 @@ bool may_set_compr_fl = false;
 #define INNER_INODE			2
 #define NORMAL_INODE			3
 
-struct page_list {
+struct f2fs_dedup_page_list {
 	struct list_head list;
 	struct page *page;
 };
 static struct kmem_cache *page_info_slab;
 
 #define LOG_PAGE_INTO_LIST(head, page)	do {			\
-	struct page_list *tmp;					\
+	struct f2fs_dedup_page_list *tmp;					\
 	tmp = f2fs_kmem_cache_alloc_nofail(page_info_slab, GFP_NOFS);	\
 	if (tmp) {						\
 		tmp->page = page;				\
@@ -76,8 +76,8 @@ static struct kmem_cache *page_info_slab;
 } while (0)
 
 #define FREE_FIRST_PAGE_IN_LIST(head)	do {			\
-	struct page_list *tmp;					\
-	tmp = list_first_entry(&head, struct page_list, list);	\
+	struct f2fs_dedup_page_list *tmp;					\
+	tmp = list_first_entry(&head, struct f2fs_dedup_page_list, list);	\
 	f2fs_put_page(tmp->page, 0);				\
 	list_del(&tmp->list);					\
 	kmem_cache_free(page_info_slab, tmp);			\
@@ -86,7 +86,7 @@ static struct kmem_cache *page_info_slab;
 int create_page_info_slab(void)
 {
 	page_info_slab = f2fs_kmem_cache_create("f2fs_page_info_entry",
-				sizeof(struct page_list));
+				sizeof(struct f2fs_dedup_page_list));
 	if (!page_info_slab)
 		return -ENOMEM;
 
@@ -233,8 +233,8 @@ static void prepare_free_inner_inode(struct inode *inode, struct inode *inner)
 	 * Before free inner inode, we should wait all reader of
 	 * the inner complete to avoid UAF or read unexpected data.
 	 */
-	wait_event(fi->dedup_wq,
-			atomic_read(&fi->inflight_read_io) == 0);
+	wait_event(f2fs_inode_ext(fi)->dedup_wq,
+			atomic_read(&f2fs_inode_ext(fi)->inflight_read_io) == 0);
 
 	dedup_wait_dio(inode);
 }
@@ -262,9 +262,9 @@ static int __revoke_deduped_inode_end(struct inode *dedup)
 	 * 2) judge whether inner_inode is NULL
 	 * 3) if no, then __iget inner inode
 	 */
-	inner = fi->inner_inode;
-	fi->inner_inode = NULL;
-	fi->dedup_cp_ver = cur_cp_version(F2FS_CKPT(sbi));
+	inner = f2fs_inode_ext(fi)->inner_inode;
+	f2fs_inode_ext(fi)->inner_inode = NULL;
+	f2fs_inode_ext(fi)->dedup_cp_ver = cur_cp_version(F2FS_CKPT(sbi));
 	f2fs_up_write(&fi->i_sem);
 
 	if (time_to_inject(sbi, FAULT_DEDUP_ORPHAN_INODE))
@@ -367,7 +367,7 @@ static int revoke_deduped_blocks(struct inode *dedup, pgoff_t page_idx, int len)
 			break;
 		}
 
-		if (!f2fs_is_hole_blkaddr(F2FS_I(dedup)->inner_inode, redirty_idx)) {
+		if (!f2fs_is_hole_blkaddr(f2fs_inode_ext(F2FS_I(dedup))->inner_inode, redirty_idx)) {
 			set_new_dnode(&dn, dedup, NULL, NULL, 0);
 			if (time_to_inject(sbi, FAULT_DEDUP_REVOKE))
 				ret = -ENOSPC;
@@ -431,9 +431,9 @@ static void _revoke_error_handle(struct inode *inode)
 	f2fs_lock_op(sbi);
 	f2fs_truncate_dedup_inode(inode, FI_REVOKE_DEDUP);
 	f2fs_remove_orphan_inode(sbi, inode->i_ino);
-	F2FS_I(inode)->dedup_cp_ver = cur_cp_version(F2FS_CKPT(sbi));
+	f2fs_inode_ext(F2FS_I(inode))->dedup_cp_ver = cur_cp_version(F2FS_CKPT(sbi));
 	f2fs_unlock_op(sbi);
-	trace_f2fs_dedup_revoke_fail(inode, F2FS_I(inode)->inner_inode);
+	trace_f2fs_dedup_revoke_fail(inode, f2fs_inode_ext(F2FS_I(inode))->inner_inode);
 }
 
 /*
@@ -458,7 +458,7 @@ int f2fs_revoke_deduped_inode(struct inode *dedup, const char *revoke_source)
 
 	f2fs_balance_fs(sbi, true);
 
-	inner_inode = F2FS_I(dedup)->inner_inode;
+	inner_inode = f2fs_inode_ext(F2FS_I(dedup))->inner_inode;
 	if (inner_inode)
 		inner_ino = inner_inode->i_ino;
 
@@ -1204,7 +1204,7 @@ static int __f2fs_ioc_create_layered_inode(struct inode *inode,
 	f2fs_up_write(&F2FS_I(inner_inode)->i_sem);
 
 	f2fs_down_write(&fi->i_sem);
-	fi->inner_inode = inner_inode;
+	f2fs_inode_ext(fi)->inner_inode = inner_inode;
 	set_inode_flag(inode, FI_DEDUPED);
 	//set_inode_flag(inode, FI_DOING_DEDUP);
 	f2fs_up_write(&fi->i_sem);
@@ -1212,8 +1212,8 @@ static int __f2fs_ioc_create_layered_inode(struct inode *inode,
 	f2fs_remove_orphan_inode(sbi, inner_inode->i_ino);
 	f2fs_unlock_op(sbi);
 
-	wait_event(fi->dedup_wq,
-			atomic_read(&fi->inflight_read_io) == 0);
+	wait_event(f2fs_inode_ext(fi)->dedup_wq,
+			atomic_read(&f2fs_inode_ext(fi)->inflight_read_io) == 0);
 	dedup_wait_dio(inode);
 
 	f2fs_down_write(&fi->i_gc_rwsem[WRITE]);
@@ -1229,7 +1229,7 @@ static int __f2fs_ioc_create_layered_inode(struct inode *inode,
 	 * Since system may do checkpoint after unlock cp,
 	 * we set cp_ver here to let fsync know dedup have finish.
 	 */
-	F2FS_I(inode)->dedup_cp_ver = cur_cp_version(F2FS_CKPT(sbi));
+	f2fs_inode_ext(F2FS_I(inode))->dedup_cp_ver = cur_cp_version(F2FS_CKPT(sbi));
 	f2fs_unlock_op(sbi);
 
 out:
@@ -1363,7 +1363,7 @@ static int __f2fs_ioc_dedup_file(struct inode *base_inode,
 	f2fs_add_orphan_inode(dedup_inode);
 
 	f2fs_down_write(&fi->i_sem);
-	fi->inner_inode = inner;
+	f2fs_inode_ext(fi)->inner_inode = inner;
 	set_inode_flag(dedup_inode, FI_DEDUPED);
 	set_inode_flag(dedup_inode, FI_DOING_DEDUP);
 	f2fs_up_write(&fi->i_sem);
@@ -1373,8 +1373,8 @@ static int __f2fs_ioc_dedup_file(struct inode *base_inode,
 	f2fs_up_write(&F2FS_I(inner)->i_sem);
 	f2fs_unlock_op(sbi);
 
-	wait_event(fi->dedup_wq,
-			atomic_read(&fi->inflight_read_io) == 0);
+	wait_event(f2fs_inode_ext(fi)->dedup_wq,
+			atomic_read(&f2fs_inode_ext(fi)->inflight_read_io) == 0);
 	dedup_wait_dio(dedup_inode);
 
 	f2fs_down_write(&fi->i_gc_rwsem[WRITE]);
@@ -1390,7 +1390,7 @@ static int __f2fs_ioc_dedup_file(struct inode *base_inode,
 	 * Since system may do checkpoint after unlock cp,
 	 * we set cp_ver here to let fsync know dedup have finish.
 	 */
-	F2FS_I(dedup_inode)->dedup_cp_ver = cur_cp_version(F2FS_CKPT(sbi));
+	f2fs_inode_ext(F2FS_I(dedup_inode))->dedup_cp_ver = cur_cp_version(F2FS_CKPT(sbi));
 	f2fs_unlock_op(sbi);
 out:
 	f2fs_up_write(&fi->i_gc_rwsem[WRITE]);
@@ -1573,7 +1573,7 @@ static int f2fs_ioc_get_dedupd_file_info(struct file *filp, unsigned long arg)
 		info.is_deduped = false;
 	} else {
 		info.is_layered = true;
-		inner_inode = F2FS_I(inode)->inner_inode;
+		inner_inode = f2fs_inode_ext(F2FS_I(inode))->inner_inode;
 		if (inner_inode) {
 			f2fs_down_write(&F2FS_I(inner_inode)->i_sem);
 			if (inner_inode->i_nlink > 1)
@@ -1799,7 +1799,7 @@ static inline enum cp_reason_type need_do_checkpoint(struct inode *inode)
 	 * checkpoint to avoid roll forward recovery after fsync,
 	 * which may cause data inconsistency.
 	 */
-	else if (F2FS_I(inode)->dedup_cp_ver == cur_cp_version(F2FS_CKPT(sbi)))
+	else if (f2fs_inode_ext(F2FS_I(inode))->dedup_cp_ver == cur_cp_version(F2FS_CKPT(sbi)))
 		cp_reason = CP_DEDUPED;
 #endif
 	else if (inode->i_nlink != 1)
@@ -4047,7 +4047,7 @@ static int f2fs_ioc_start_atomic_write(struct file *filp, bool truncate)
 	fi->original_i_size = isize;
 	if (truncate) {
 		set_inode_flag(inode, FI_ATOMIC_REPLACE);
-		truncate_inode_pages_final(inode->i_mapping);
+		truncate_inode_pages(inode->i_mapping, 0);
 		f2fs_i_size_write(inode, 0);
 		isize = 0;
 	}

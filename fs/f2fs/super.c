@@ -1548,8 +1548,8 @@ static struct inode *f2fs_alloc_inode(struct super_block *sb)
 	fi->i_dir_level = F2FS_SB(sb)->dir_level;
 
 #ifdef CONFIG_F2FS_FS_DEDUP
-	atomic_set(&fi->inflight_read_io, 0);
-	init_waitqueue_head(&fi->dedup_wq);
+	atomic_set(&f2fs_inode_ext(fi)->inflight_read_io, 0);
+	init_waitqueue_head(&f2fs_inode_ext(fi)->dedup_wq);
 #endif
 	return &fi->vfs_inode;
 }
@@ -2260,8 +2260,8 @@ static void default_options(struct f2fs_sb_info *sbi, bool remount)
 	int i = 0;
 
 	if (is_data_partition(sbi) && compress_dedup_enabled()) {
-		sbi->oplus_feats = OPLUS_FEAT_COMPR;
-		sbi->oplus_feats |= OPLUS_FEAT_DEDUP;
+		f2fs_sb_ext(sbi)->oplus_feats = OPLUS_FEAT_COMPR;
+		f2fs_sb_ext(sbi)->oplus_feats |= OPLUS_FEAT_DEDUP;
 	}
 #endif
 
@@ -4598,7 +4598,7 @@ try_onemore:
 	recovery = 0;
 
 	/* allocate memory for f2fs-specific super block info */
-	sbi = kzalloc(sizeof(struct f2fs_sb_info), GFP_KERNEL);
+	sbi = kzalloc(sizeof(struct f2fs_sb_alloc), GFP_KERNEL);
 	if (!sbi)
 		return -ENOMEM;
 
@@ -5152,7 +5152,7 @@ MODULE_ALIAS_FS("f2fs");
 static int __init init_inodecache(void)
 {
 	f2fs_inode_cachep = kmem_cache_create("f2fs_inode_cache",
-			sizeof(struct f2fs_inode_info), 0,
+			sizeof(struct f2fs_inode_alloc), 0,
 			SLAB_RECLAIM_ACCOUNT|SLAB_ACCOUNT, NULL);
 	return f2fs_inode_cachep ? 0 : -ENOMEM;
 }

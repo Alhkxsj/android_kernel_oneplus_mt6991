@@ -973,6 +973,35 @@ void f2fs_submit_merged_ipu_write(struct f2fs_sb_info *sbi,
 	}
 }
 
+void f2fs_submit_all_merged_ipu_writes(struct f2fs_sb_info *sbi)
+{
+	struct bio_entry *be, *tmp;
+	struct f2fs_bio_info *io;
+	enum temp_type temp;
+
+	for (temp = HOT; temp < NR_TEMP_TYPE; temp++) {
+		LIST_HEAD(list);
+
+		io = sbi->write_io[DATA] + temp;
+
+		/* A lockless list_empty() check is safe here: any bios from
+		 * other kworkers that we miss will be submitted by those
+		 * kworkers accordingly.
+		 */
+		if (list_empty(&io->bio_list))
+			continue;
+
+		f2fs_down_write(&io->bio_list_lock);
+		list_splice_init(&io->bio_list, &list);
+		f2fs_up_write(&io->bio_list_lock);
+
+		list_for_each_entry_safe(be, tmp, &list, list) {
+			f2fs_submit_write_bio(sbi, be->bio, DATA);
+			del_bio_entry(be);
+		}
+	}
+}
+
 int f2fs_merge_page_bio(struct f2fs_io_info *fio)
 {
 	struct bio *bio = *fio->bio;
@@ -2356,6 +2385,12 @@ int f2fs_read_multi_pages(struct compress_ctx *cc, struct bio **bio_ret,
 	int i;
 	int ret = 0;
 
+	if (unlikely(f2fs_cp_error(sbi))) {
+		ret = -EIO;
+		from_dnode = false;
+		goto out_put_dnode;
+	}
+
 	f2fs_bug_on(sbi, f2fs_cluster_is_empty(cc));
 
 	last_block_in_file = F2FS_BYTES_TO_BLK(f2fs_readpage_limit(inode) +
@@ -2399,10 +2434,6 @@ int f2fs_read_multi_pages(struct compress_ctx *cc, struct bio **bio_ret,
 	if (ret)
 		goto out;
 
-	if (unlikely(f2fs_cp_error(sbi))) {
-		ret = -EIO;
-		goto out_put_dnode;
-	}
 	f2fs_bug_on(sbi, dn.data_blkaddr != COMPRESS_ADDR);
 
 skip_reading_dnode:
@@ -2438,7 +2469,7 @@ skip_reading_dnode:
 
 		for (i = 0; i < cc->cluster_size; i++) {
 			decompress_index_t val = le32_to_cpu(addr[dn.ofs_in_node + i]);
-			deserialize_decompress_index(val, &cc->di[i]);
+			deserialize_decompress_index(val, &f2fs_cc_ext(cc)->di[i]);
 		}
 	}
 #endif
@@ -2546,7 +2577,7 @@ static int f2fs_mpage_readpages(struct inode *inode,
 	sector_t last_block_in_bio = 0;
 	struct f2fs_map_blocks map;
 #ifdef CONFIG_F2FS_FS_COMPRESSION
-	struct compress_ctx cc = {
+	struct f2fs_compress_storage cc = { .ctx = {
 		.inode = inode,
 		.log_cluster_size = F2FS_I(inode)->i_log_cluster_size,
 		.cluster_size = F2FS_I(inode)->i_cluster_size,
@@ -2555,7 +2586,7 @@ static int f2fs_mpage_readpages(struct inode *inode,
 		.cpages = NULL,
 		.nr_rpages = 0,
 		.nr_cpages = 0,
-	};
+	} };
 	pgoff_t nc_cluster_idx = NULL_CLUSTER;
 	pgoff_t index;
 #endif
@@ -2588,17 +2619,17 @@ static int f2fs_mpage_readpages(struct inode *inode,
 			goto read_single_page;
 
 		/* there are remained compressed pages, submit them */
-		if (!f2fs_cluster_can_merge_page(&cc, index)) {
-			ret = f2fs_read_multi_pages(&cc, &bio,
+		if (!f2fs_cluster_can_merge_page(&cc.ctx, index)) {
+			ret = f2fs_read_multi_pages(&cc.ctx, &bio,
 						max_nr_pages,
 						&last_block_in_bio,
 						rac, false);
-			f2fs_destroy_compress_ctx(&cc, false);
+			f2fs_destroy_compress_ctx(&cc.ctx, false);
 			if (ret)
 				goto set_error_page;
 		}
-		if (cc.cluster_idx == NULL_CLUSTER) {
-			if (nc_cluster_idx == index >> cc.log_cluster_size)
+		if (cc.ctx.cluster_idx == NULL_CLUSTER) {
+			if (nc_cluster_idx == index >> cc.ctx.log_cluster_size)
 				goto read_single_page;
 
 			ret = f2fs_is_compressed_cluster(inode, index);
@@ -2606,17 +2637,17 @@ static int f2fs_mpage_readpages(struct inode *inode,
 				goto set_error_page;
 			else if (!ret) {
 				nc_cluster_idx =
-					index >> cc.log_cluster_size;
+					index >> cc.ctx.log_cluster_size;
 				goto read_single_page;
 			}
 
 			nc_cluster_idx = NULL_CLUSTER;
 		}
-		ret = f2fs_init_compress_ctx(&cc);
+		ret = f2fs_init_compress_ctx(&cc.ctx);
 		if (ret)
 			goto set_error_page;
 
-		f2fs_compress_ctx_add_page(&cc, folio);
+		f2fs_compress_ctx_add_page(&cc.ctx, folio);
 
 		goto next_page;
 read_single_page:
@@ -2667,12 +2698,12 @@ next_page:
 #ifdef CONFIG_F2FS_FS_COMPRESSION
 		if (f2fs_compressed_file(inode)) {
 			/* last page */
-			if (nr_pages == 1 && !f2fs_cluster_is_empty(&cc)) {
-				ret = f2fs_read_multi_pages(&cc, &bio,
+			if (nr_pages == 1 && !f2fs_cluster_is_empty(&cc.ctx)) {
+				ret = f2fs_read_multi_pages(&cc.ctx, &bio,
 							max_nr_pages,
 							&last_block_in_bio,
 							rac, false);
-				f2fs_destroy_compress_ctx(&cc, false);
+				f2fs_destroy_compress_ctx(&cc.ctx, false);
 			}
 		}
 #endif
@@ -3202,7 +3233,7 @@ static int f2fs_write_cache_pages(struct address_space *mapping,
 	sector_t last_block;
 #ifdef CONFIG_F2FS_FS_COMPRESSION
 	struct inode *inode = mapping->host;
-	struct compress_ctx cc = {
+	struct f2fs_compress_storage cc = { .ctx = {
 		.inode = inode,
 		.log_cluster_size = F2FS_I(inode)->i_log_cluster_size,
 		.cluster_size = F2FS_I(inode)->i_cluster_size,
@@ -3215,7 +3246,7 @@ static int f2fs_write_cache_pages(struct address_space *mapping,
 		.cbuf = NULL,
 		.rlen = PAGE_SIZE * F2FS_I(inode)->i_cluster_size,
 		.private = NULL,
-	};
+	} };
 #endif
 	int nr_folios, p, idx;
 	int nr_pages;
@@ -3231,10 +3262,10 @@ static int f2fs_write_cache_pages(struct address_space *mapping,
 
 #ifdef CONFIG_F2FS_FS_COMPRESSION
 	if (f2fs_compressed_file(inode) &&
-		1 << cc.log_cluster_size > F2FS_ONSTACK_PAGES) {
+		1 << cc.ctx.log_cluster_size > F2FS_ONSTACK_PAGES) {
 		pages = f2fs_kzalloc(sbi, sizeof(struct page *) <<
-				cc.log_cluster_size, GFP_NOFS | __GFP_NOFAIL);
-		max_pages = 1 << cc.log_cluster_size;
+				cc.ctx.log_cluster_size, GFP_NOFS | __GFP_NOFAIL);
+		max_pages = 1 << cc.ctx.log_cluster_size;
 	}
 #endif
 
@@ -3306,15 +3337,15 @@ readd:
 				struct page *pagep;
 				int ret2;
 
-				ret = f2fs_init_compress_ctx(&cc);
+				ret = f2fs_init_compress_ctx(&cc.ctx);
 				if (ret) {
 					done = 1;
 					break;
 				}
 
-				if (!f2fs_cluster_can_merge_page(&cc,
+				if (!f2fs_cluster_can_merge_page(&cc.ctx,
 								folio->index)) {
-					ret = f2fs_write_multi_pages(&cc,
+					ret = f2fs_write_multi_pages(&cc.ctx,
 						&submitted, wbc, io_type);
 					if (!ret)
 						need_readd = true;
@@ -3324,10 +3355,10 @@ readd:
 				if (unlikely(f2fs_cp_error(sbi)))
 					goto lock_folio;
 
-				if (!f2fs_cluster_is_empty(&cc))
+				if (!f2fs_cluster_is_empty(&cc.ctx))
 					goto lock_folio;
 
-				if (f2fs_all_cluster_page_ready(&cc,
+				if (f2fs_all_cluster_page_ready(&cc.ctx,
 					pages, i, nr_pages, true))
 					goto lock_folio;
 
@@ -3341,7 +3372,7 @@ readd:
 				} else if (ret2 &&
 					(!f2fs_compress_write_end(inode,
 						fsdata, folio->index, 1) ||
-					 !f2fs_all_cluster_page_ready(&cc,
+					 !f2fs_all_cluster_page_ready(&cc.ctx,
 						pages, i, nr_pages,
 						false))) {
 					retry = 1;
@@ -3385,7 +3416,7 @@ continue_unlock:
 #ifdef CONFIG_F2FS_FS_COMPRESSION
 			if (f2fs_compressed_file(inode)) {
 				folio_get(folio);
-				f2fs_compress_ctx_add_page(&cc, folio);
+				f2fs_compress_ctx_add_page(&cc.ctx, folio);
 				continue;
 			}
 #endif
@@ -3437,8 +3468,8 @@ next:
 	}
 #ifdef CONFIG_F2FS_FS_COMPRESSION
 	/* flush remained pages in compress cluster */
-	if (f2fs_compressed_file(inode) && !f2fs_cluster_is_empty(&cc)) {
-		ret = f2fs_write_multi_pages(&cc, &submitted, wbc, io_type);
+	if (f2fs_compressed_file(inode) && !f2fs_cluster_is_empty(&cc.ctx)) {
+		ret = f2fs_write_multi_pages(&cc.ctx, &submitted, wbc, io_type);
 		nwritten += submitted;
 		wbc->nr_to_write -= submitted;
 		if (ret) {
@@ -3447,7 +3478,7 @@ next:
 		}
 	}
 	if (f2fs_compressed_file(inode))
-		f2fs_destroy_compress_ctx(&cc, false);
+		f2fs_destroy_compress_ctx(&cc.ctx, false);
 #endif
 	if (retry) {
 		index = 0;
